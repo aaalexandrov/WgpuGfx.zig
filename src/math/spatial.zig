@@ -179,7 +179,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
     };
 }
 
-pub fn GeomPtr(comptime N: u32, comptime T: type) type {
+pub fn GeomRef(comptime N: u32, comptime T: type) type {
     return union(enum) {
         box: *Box,
         obox: *OBox,
@@ -194,7 +194,7 @@ pub fn GeomPtr(comptime N: u32, comptime T: type) type {
         pub const GJK = g.GJK(N, T);
         pub const Self = @This();
 
-        pub fn getPtr(comptime G: type, geom: *G) Self {
+        pub fn init(comptime G: type, geom: *G) Self {
             return switch (G) {
                 Box => .{.box = geom},
                 OBox => .{.obox = geom},
@@ -231,8 +231,8 @@ pub fn GeomTree(comptime N: u32, comptime T: type) type {
 
         pub const Vec = vm.Vec(N, T);
         pub const Box = g.Box(N, T);
-        pub const GeomP = GeomPtr(N, T);
-        pub const GeomArr = std.ArrayListUnmanaged(GeomP);
+        pub const GeomRef_ = GeomRef(N, T);
+        pub const GeomArr = std.ArrayListUnmanaged(GeomRef_);
         pub const Spatial = SpatialTree(N, T, GeomArr);
         pub const Self = @This();
 
@@ -247,23 +247,23 @@ pub fn GeomTree(comptime N: u32, comptime T: type) type {
             self.spatial.clear(self.alloc);
         }
 
-        pub fn addGeom(self: *Self, geom: GeomP) !void {
+        pub fn addGeom(self: *Self, geom: GeomRef_) !void {
             const geomBox = geom.getBox();
             const nodeInd = self.spatial.nodeIndex(&geomBox);
             const node = try self.spatial.getOrAddNode(nodeInd, &GeomArr.empty, self.alloc);
-            std.debug.assert(std.mem.find(GeomP, node.data.items, .{geom}) == null);
+            std.debug.assert(std.mem.find(GeomRef_, node.data.items, .{geom}) == null);
             try node.data.append(self.alloc, geom);
         }
 
-        pub fn removeGeom(self: *Self, geom: GeomP) void {
+        pub fn removeGeom(self: *Self, geom: GeomRef_) void {
             const geomBox = geom.getBox();
             const nodeInd = self.spatial.nodeIndex(&geomBox);
             const node = try self.spatial.getNode(nodeInd) orelse return;
-            const geomIdx = std.mem.find(GeomP, node.data.items, .{geom}) orelse return;
+            const geomIdx = std.mem.find(GeomRef_, node.data.items, .{geom}) orelse return;
             _ = node.data.swapRemove(geomIdx);
         }
 
-        pub const GeomCallback = fn (context: anyopaque, geom: GeomP) void;
+        pub const GeomCallback = fn (context: anyopaque, geom: GeomRef_) void;
         pub fn forAllGeom(self: *const Self, context: anyopaque, callback: GeomCallback) void {
             var itNodes = self.spatial.iterator();
             while (itNodes.next()) |nodeData| {
@@ -273,10 +273,10 @@ pub fn GeomTree(comptime N: u32, comptime T: type) type {
             }
         }
 
-        pub fn forIntersectingGeom(self: *const Self, geom: GeomP, context: anyopaque, callback: GeomCallback) void {
+        pub fn forIntersectingGeom(self: *const Self, geom: GeomRef_, context: anyopaque, callback: GeomCallback) void {
             var itNodes = self.spatial.iterator();
             while (itNodes.next()) |nodeData| {
-                const nodeBoxPtr = GeomP.getPtr(Box, &nodeData.box);
+                const nodeBoxPtr = GeomRef_.init(Box, &nodeData.box);
                 if (!geom.intersects(nodeBoxPtr)) {
                     itNodes.skipNodeAndChildren();
                     continue;
