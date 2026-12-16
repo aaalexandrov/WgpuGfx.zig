@@ -28,6 +28,35 @@ pub const Engine = struct {
 
     pub const Self = @This();
 
+    pub fn init(device: *wgfx.Device, sceneBox: *const Box3, pbrShaderPath: []const u8, colorFormat: c_int, depthStencilFormat: c_int) !Self {
+        var self: Self = undefined;
+        self.device = device;
+        self.scene = try Scene.init(&self, sceneBox, 10);
+        try self.pbrShader.allocate(self.allocator(), wgfx.Shader.createRendering(
+            device,
+            pbrShaderPath,
+            &[_]wgpu.WGPUVertexBufferLayout{
+                wgfx.getVertexBufferLayout(pbr.Vertex),
+            },
+            &wgpu.WGPUDepthStencilState{
+                .format = depthStencilFormat,
+                .depthWriteEnabled = wgpu.WGPUOptionalBool_True,
+                .depthCompare = wgpu.WGPUCompareFunction_Less,
+                .stencilReadMask = 0xFFFFFFFF,
+                .stencilWriteMask = 0xFFFFFFFF,
+                .stencilFront = wgfx.defaultStencilFace,
+                .stencilBack = wgfx.defaultStencilFace,
+            },
+            &[_]wgpu.WGPUColorTargetState{
+                .{
+                    .format = colorFormat,
+                    .writeMask = wgpu.WGPUColorWriteMask_All,
+                },
+            },
+        ));
+        return self;
+    }
+
     pub fn deinit(self: *Self) void {
         self.scene.deinit();
         self.pbrShader.clear();
@@ -81,15 +110,48 @@ pub const ParamsBuffer = struct {
 pub const Camera = struct {
     transform: Transform = .{},
     proj: Mat4,
+    params: ParamsBuffer,
 
     const Self = @This();
 
+    pub fn init(engine: *const Engine, name: [] const u8, transform: *const Transform, proj: *const Mat4) !Self {
+        var self: Self = .{
+            .transform = transform.*,
+            .proj = proj.*,
+            .params = ParamsBuffer.init(engine, name, pbr.Camera, &std.mem.zeroes(pbr.Camera)),
+        };
+        self.updateParams();
+        return self;
+    }
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        self.params.deinit(alloc);
+    }
+
     pub fn getView(self: *const Self) Mat4.Simd {
-        return Mat4.inverse(self.transform.toMatrix());
+        return self.transform.inverse().toMatrix();
     }
 
     pub fn getProj(self: *const Self) Mat4.Simd {
         return self.proj;
+    }
+
+    pub fn setTransform(self: *Self, transform: *const Transform) void {
+        self.transform = transform.*;
+        self.updateParams();
+    }
+
+    pub fn setProj(self: *Self, proj: *const Mat4) void {
+        self.proj = proj.*;
+        self.updateParams();
+    }
+
+    fn updateParams(self: *Self) void {
+        const camParams: pbr.Camera = .{
+            .viewProjectionMatrix = Mat4.mul(self.getProj(), self.getView()),
+            .viewPos = self.transform.position,
+        };
+        self.params.set(pbr.Camera, &camParams);
     }
 };
 
@@ -170,7 +232,7 @@ pub const Scene = struct {
     const Self = @This();
     const SpatialTree = spatial.GeomTree(3, ObjectPtr);
 
-    pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) Scene {
+    pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
         return .{
             .tree = SpatialTree.init(box, maxLevels, engine.allocator()),
             .light = Light.init(engine, "sun", .{
@@ -178,15 +240,27 @@ pub const Scene = struct {
                 .lightColor = .{0.8, 0.8, 0.8},
                 .ambientColor = .{0.15, 0.15, 0.15},
             }),
-            .camera = .{
-                .proj = Mat4.perspective(60, 1.0, 0.1, 500.0),
-            },
+            .camera = try Camera.init(engine, "Camera", .{}, Mat4.perspective(60, 1.0, 0.1, 500.0)),
         };
     }
 
     pub fn deinit(self: *Self) void {
-        self.light.deinit(self.allocator());
+        const alloc = self.allocator();
+        self.light.deinit(alloc);
+        self.camera.deinit(alloc);
         self.tree.deinit();
+    }
+
+    pub fn addObject(obj: ObjectPtr) !void {
+
+    }
+
+    pub fn removeObject(obj: ObjectPtr) void {
+
+    }
+
+    pub fn setObjectTransform(obj: ObjectPtr) void {
+        
     }
 
     pub fn render(self: *const Self) void {
