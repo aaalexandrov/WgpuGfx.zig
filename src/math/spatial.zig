@@ -106,12 +106,11 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
             }
             if (entry.found_existing)
                 entry.value_ptr.childMask |= childMask;
-            // re-fetch: getOrPut calls above may have reallocated the map's storage
             return self.nodes.getPtr(nodeInd).?;
         }
 
-        pub const NodeCallback = fn (context: anyopaque, node: *Node, nodeBox: *const Box) bool;
-        pub fn forIntersectingNodes(self: *const Self, box: *const Box, context: anyopaque, callback: NodeCallback) bool {
+        pub const NodeCallback = fn (context: ?*anyopaque, node: *Node, nodeBox: *const Box) bool;
+        pub fn forIntersectingNodes(self: *const Self, box: *const Box, context: ?*anyopaque, callback: NodeCallback) bool {
             var itNodes = self.iterator();
             while (itNodes.next()) |nodeWithBox| {
                 if (!box.intersects(&nodeWithBox.box)) {
@@ -181,63 +180,14 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
     };
 }
 
-pub fn GeomRef(comptime N: u32, comptime T: type) type {
-    return union(enum) {
-        box: *Box,
-        obox: *OBox,
-        sphere: *Sphere,
-        convex: *Convex,
-
-        pub const Vec = vm.Vec(N, T);
-        pub const Box = g.Box(N, T);
-        pub const OBox = g.OrientedBox(N, T);
-        pub const Sphere = g.Sphere(N, T);
-        pub const Convex = g.Convex(N, T);
-        pub const GJK = g.GJK(N, T);
-        pub const Self = @This();
-
-        pub fn init(comptime G: type, geom: *G) Self {
-            return switch (G) {
-                Box => .{.box = geom},
-                OBox => .{.obox = geom},
-                Sphere => .{.sphere = geom},
-                Convex => .{.convex = geom},
-                else => unreachable
-            };
-        }
-
-        pub fn getBox(self: Self) Box {
-            return switch (self) {
-                inline else => |geom| geom.getBox(),
-            };
-        }
-
-        pub fn intersects(self: Self, rhs: Self) bool {
-            return switch (self) {
-                .box => |box_| switch (rhs) {
-                    .box => |rhsBox| box_.intersects(rhsBox),
-                    inline else => |rhsGeom| GJK.distance(Box, box_, @TypeOf(rhsGeom.*), rhsGeom) <= Vec.Eps,
-                },
-                inline else => |geom| switch (rhs) {
-                    inline else => |rhsGeom| GJK.distance(@TypeOf(geom.*), geom, @TypeOf(rhsGeom.*), rhsGeom) <= Vec.Eps,
-                }
-            };
-        }
-    };
-}
-
-/// A spatial tree holding arbitrary content items. Each item is mapped to a
-/// geometry primitive via `toGeomRef`, which is used for indexing and
-/// intersection queries; the tree itself stores and hands back the content.
-/// Content equality (`==`) is required for duplicate checks and removal.
-pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, comptime toGeomRef: fn (ContentType) GeomRef(N, T)) type {
+pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, comptime toGeomRef: fn (ContentType) g.GeomRef(N, T)) type {
     return struct {
         spatial: Spatial,
         alloc: std.mem.Allocator,
 
         pub const Vec = vm.Vec(N, T);
         pub const Box = g.Box(N, T);
-        pub const GeomRef_ = GeomRef(N, T);
+        pub const GeomRef = g.GeomRef(N, T);
         pub const Content = ContentType;
         pub const ContentArr = std.ArrayListUnmanaged(ContentType);
         pub const Spatial = SpatialTree(N, T, ContentArr);
@@ -284,11 +234,11 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
             }
         }
 
-        pub fn forIntersectingContent(self: *const Self, geom: GeomRef_, context: ?*anyopaque, callback: ContentCallback) void {
+        pub fn forIntersectingContent(self: *const Self, geom: GeomRef, context: ?*anyopaque, callback: ContentCallback) void {
             var itNodes = self.spatial.iterator();
             while (itNodes.next()) |nodeData| {
                 var nodeBox = nodeData.box;
-                const nodeBoxRef = GeomRef_.init(Box, &nodeBox);
+                const nodeBoxRef = GeomRef.init(Box, &nodeBox);
                 if (!geom.intersects(nodeBoxRef)) {
                     itNodes.skipNodeAndChildren();
                     continue;
@@ -304,7 +254,7 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
 
 const TestBox = g.Box(3, f32);
 
-fn testBoxToGeom(b: *TestBox) GeomRef(3, f32) {
+fn testBoxToGeom(b: *TestBox) g.GeomRef(3, f32) {
     return .{ .box = b };
 }
 
@@ -339,7 +289,7 @@ test "GeomTree holds arbitrary content mapped to geometry" {
 
     // a query box overlapping boxA only, not boxB
     var queryBox = TestBox{ .min = .{ 1.5, 0, 0 }, .max = .{ 10, 1.5, 1.5 } };
-    const query = GeomRef(3, f32).init(TestBox, &queryBox);
+    const query = g.GeomRef(3, f32).init(TestBox, &queryBox);
     ctx = .{};
     tree.forIntersectingContent(query, &ctx, testCountCb);
     try std.testing.expectEqual(@as(usize, 1), ctx.count);

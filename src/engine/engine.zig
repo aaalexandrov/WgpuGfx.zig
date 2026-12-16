@@ -215,12 +215,19 @@ pub const Object = struct {
     material: MaterialPtr = .{},
     mesh: MeshPtr = .{},
     transform: Transform = .{},
+    bound: geom.Geom(3, f32) = .{.sphere = .{}},
 
     const Self = @This();
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
         self.material.clear(alloc);
         self.mesh.clear(alloc);
+        self.bound.deinit(alloc);
+    }
+
+    pub fn objectPtrToGeomRef(objPtr: ObjectPtr) geom.GeomRef(3, f32) {
+        // TODO: deal with the object transform
+        return objPtr.data().?.bound.ref();
     }
 };
 
@@ -230,7 +237,7 @@ pub const Scene = struct {
     camera: Camera,
 
     const Self = @This();
-    const SpatialTree = spatial.GeomTree(3, ObjectPtr);
+    const SpatialTree = spatial.GeomTree(3, f32, ObjectPtr, Object.objectPtrToGeomRef);
 
     pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
         return .{

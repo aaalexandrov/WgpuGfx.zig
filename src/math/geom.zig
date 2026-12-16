@@ -386,7 +386,7 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             alloc.free(self.vertices);
             alloc.free(self.triIndices);
             for (self.vertexIncidence) |*incident| 
-                alloc.free(incident);
+                alloc.free(incident.*);
             alloc.free(self.vertexIncidence);
         }
 
@@ -812,11 +812,14 @@ pub fn GJK(comptime N: u32, comptime T: type) type {
     return struct {
         pub const Vec = vm.Vec(N, T);
         pub const Simp = Simplex(N, T);
+        pub const Trans = Transform(N, T);
         pub const Self = @This();
 
-        pub fn distance(comptime A: type, a: *const A, comptime B: type, b: *const B) T {
+        pub fn distance(comptime A: type, a: *const A, comptime B: type, b: *const B, bTransform: *const Trans) T {
+            const bInverseRot = bTransform.rotation.inverse();
+
             var va = a.anyPoint();
-            var vb = b.anyPoint();
+            var vb = bTransform.transformPoint(b.anyPoint());
             var v = va - vb;
 
             var simplex: Simp = .{};
@@ -847,7 +850,7 @@ pub fn GJK(comptime N: u32, comptime T: type) type {
                 }
                 simplex.reduceToSupportOfBary(pBary);
                 va = a.support(p);
-                vb = b.support(-p);
+                vb = bTransform.transformPoint(b.support(bInverseRot.rotateVec(-p)));
                 v = va - vb;
                 const dotPV = Vec.dot(p, v);
                 const dotDiff = dotPP - dotPV;
@@ -868,9 +871,9 @@ pub fn TestGJK() !void {
     const box: Box3f = .{.min = Vec3f.splat(-1), .max = Vec3f.splat(1)};
     const box2: Box3f = .{.min = Vec3f.splat(1), .max = Vec3f.splat(2)};
     const sphere: Sphere3f = .{.center = Vec3f.Simd{0, 0, 2}, .radius = 0.5};
-    const dist = GJK3f.distance(Box3f, &box, Sphere3f, &sphere);
+    const dist = GJK3f.distance(Box3f, &box, Sphere3f, &sphere, &.{});
     try std.testing.expectApproxEqAbs(0.5, dist, 1e-5);
-    const dist2 = GJK3f.distance(Box3f, &box, Box3f, &box2);
+    const dist2 = GJK3f.distance(Box3f, &box, Box3f, &box2, &.{});
     try std.testing.expectEqual(0.0, dist2);
 }
 
@@ -878,3 +881,103 @@ test "GJK" {
     try TestGJK();
 }
 
+pub fn Geom(comptime N: u32, comptime T: type) type {
+    return union(enum) {
+        box: Box_,
+        obox: OBox,
+        sphere: Sphere_,
+        convex: Convex_,
+
+        pub const Vec = vm.Vec(N, T);
+        pub const Box_ = Box(N, T);
+        pub const OBox = OrientedBox(N, T);
+        pub const Sphere_ = Sphere(N, T);
+        pub const Convex_ = Convex(N, T);
+        pub const Self = @This();
+
+        pub fn init(comptime G: type, geom: *const G) Self {
+            return switch (G) {
+                Box_ => .{.box = geom.*},
+                OBox => .{.obox = geom.*},
+                Sphere_ => .{.sphere = geom.*},
+                Convex_ => .{.convex = geom.*},
+                inline else => unreachable
+            };
+        }
+
+        pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+            switch (self.*) {
+                .convex => |*conv| conv.deinit(alloc),
+                else => {},
+            }
+        }
+
+        pub fn ref(self: *Self) GeomRef(N, T) {
+            return switch (self.*) {
+                .box => |*box_| .{.box = box_},
+                .obox => |*obox| .{.obox = obox},
+                .sphere => |*sphere_| .{.sphere = sphere_},
+                .convex => |*convex_| .{.convex = convex_},
+            };
+        }
+    };
+}
+
+pub fn GeomRef(comptime N: u32, comptime T: type) type {
+    return union(enum) {
+        box: *Box_,
+        obox: *OBox,
+        sphere: *Sphere_,
+        convex: *Convex_,
+
+        pub const Vec = vm.Vec(N, T);
+        pub const Box_ = Box(N, T);
+        pub const OBox = OrientedBox(N, T);
+        pub const Sphere_ = Sphere(N, T);
+        pub const Convex_ = Convex(N, T);
+        pub const GJK_ = GJK(N, T);
+        pub const Self = @This();
+
+        pub fn init(comptime G: type, geom: *G) Self {
+            return switch (G) {
+                Box_ => .{.box = geom},
+                OBox => .{.obox = geom},
+                Sphere_ => .{.sphere = geom},
+                Convex_ => .{.convex = geom},
+                else => unreachable
+            };
+        }
+
+        pub fn getBox(self: Self) Box_ {
+            return switch (self) {
+                inline else => |geom| geom.getBox(),
+            };
+        }
+
+        pub fn intersects(self: Self, rhs: Self) bool {
+            return switch (self) {
+                .box => |box_| switch (rhs) {
+                    .box => |rhsBox| box_.intersects(rhsBox),
+                    inline else => |rhsGeom| GJK_.distance(Box_, box_, @TypeOf(rhsGeom.*), rhsGeom, &.{}) <= Vec.Eps,
+                },
+                inline else => |geom| switch (rhs) {
+                    inline else => |rhsGeom| GJK_.distance(@TypeOf(geom.*), geom, @TypeOf(rhsGeom.*), rhsGeom, &.{}) <= Vec.Eps,
+                }
+            };
+        }
+    };
+}
+
+test "Geom/Ref" {
+    var box: Box(3, f32) = .{};
+    const boxRef = GeomRef(3, f32).init(@TypeOf(box), &box);
+    try std.testing.expectEqual(&box, boxRef.box);
+
+    var boxGeom = Geom(3, f32).init(@TypeOf(box), &box);
+    defer boxGeom.deinit(std.testing.allocator);
+    try std.testing.expect(@reduce(.And, box.min == boxGeom.box.min));
+    try std.testing.expect(@reduce(.And, box.max == boxGeom.box.max));
+
+    const boxRef2 = boxGeom.ref();
+    try std.testing.expectEqual(&boxGeom.box, boxRef2.box);
+}
