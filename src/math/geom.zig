@@ -264,7 +264,7 @@ pub fn Box(comptime N: u32, comptime T: type) type {
         }
 
         pub fn center(self: *const Self) Vec.Simd {
-            return self.min + self.size() / 2;
+            return self.min + self.size() / Vec.splat(2);
         }
 
         pub fn getBox(self: *const Self) Self {
@@ -362,9 +362,9 @@ pub fn OrientedBox(comptime N: u32, comptime T: type) type {
 
 pub fn Convex(comptime N: u32, comptime T: type) type {
     return struct {
-        vertices: []Vec.Simd = .{},
-        triIndices: []u32 = .{},
-        vertexIncidence: [][]u32 = .{},
+        vertices: []Vec.Simd = &.{},
+        triIndices: []u32 = &.{},
+        vertexIncidence: [][]u32 = &.{},
 
         pub const Vec = vm.Vec(N, T);
         pub const BBox = Box(N, T);

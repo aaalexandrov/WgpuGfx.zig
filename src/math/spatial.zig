@@ -42,7 +42,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
             lvl: while (level < self.nodeLevels) : (level += 1) {
                 std.debug.assert(curBox.contains(nodeBox));
                 const curCenter = curBox.center();
-                var childBox: Box = nodeBox;
+                var childBox: Box = curBox;
                 var childIdx: u32 = 0;
                 inline for (0..N) |d| {
                     if (nodeBox.max[d] <= curCenter[d]) {
@@ -67,7 +67,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
             var box = self.box;
             while (shift > 0) {
                 shift -= N;
-                const childIdx = nodeIdx >> shift;
+                const childIdx = nodeIdx >> @intCast(shift);
                 box = getChildBox(&box, childIdx);
             }
             return box;
@@ -86,27 +86,29 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
         }
 
         pub fn getNode(self: *const Self, nodeInd: u32) ?*Node {
-            return self.nodes.get(nodeInd) orelse return null;
+            return self.nodes.getPtr(nodeInd);
         }
 
-        pub fn getOrAddNode(self: Self, nodeInd: u32, initData: *const Data, alloc: std.mem.Allocator) !*Node {
+        pub fn getOrAddNode(self: *Self, nodeInd: u32, initData: *const Data, alloc: std.mem.Allocator) !*Node {
             std.debug.assert(nodeInd > 0);
             var entry = try self.nodes.getOrPut(alloc, nodeInd);
-            const node = entry.value_ptr;
             var parentInd = nodeInd;
             var childMask: Node.ChildMask = 0;
             while (!entry.found_existing) {
                 entry.value_ptr.data = initData.*;
                 entry.value_ptr.childMask = childMask;
 
-                childMask = 1 << (parentInd & (NodesPerLevel - 1));
+                childMask = @as(Node.ChildMask, 1) << @intCast(parentInd & (NodesPerLevel - 1));
                 parentInd >>= N;
                 if (parentInd == 0)
                     break;
                 entry = try self.nodes.getOrPut(alloc, parentInd);
             }
-            return node;
-        }   
+            if (entry.found_existing)
+                entry.value_ptr.childMask |= childMask;
+            // re-fetch: getOrPut calls above may have reallocated the map's storage
+            return self.nodes.getPtr(nodeInd).?;
+        }
 
         pub const NodeCallback = fn (context: anyopaque, node: *Node, nodeBox: *const Box) bool;
         pub fn forIntersectingNodes(self: *const Self, box: *const Box, context: anyopaque, callback: NodeCallback) bool {
@@ -132,7 +134,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
             spatial: *const Self,
             nodeIdx: u32 = 1,
 
-            pub fn next(self: *const Iterator) ?struct {node: *Node, box: Box} {
+            pub fn next(self: *Iterator) ?struct {node: *Node, box: Box} {
                 const node = self.spatial.nodes.getPtr(self.nodeIdx) orelse return null;
                 const nodeIdx = self.nodeIdx;
                 self.advanceNode(node);
@@ -142,7 +144,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
                 };
             }
 
-            pub fn skipNodeAndChildren(self: *const Iterator) void {
+            pub fn skipNodeAndChildren(self: *Iterator) void {
                 const node = self.spatial.nodes.getPtr(self.nodeIdx).?;
                 self. advanceNextSibling(node);
             }
@@ -168,7 +170,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
                         childIdx += 1;
                         if (childIdx >= NodesPerLevel)
                             break;
-                        if ((curNode.childMask & (1 << childIdx)) != 0) {
+                        if ((curNode.childMask & (@as(Node.ChildMask, 1) << @intCast(childIdx))) != 0) {
                             self.nodeIdx = (self.nodeIdx << N) | childIdx;
                             return;
                         }
@@ -216,7 +218,7 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
                     .box => |rhsBox| box_.intersects(rhsBox),
                     inline else => |rhsGeom| GJK.distance(Box, box_, @TypeOf(rhsGeom.*), rhsGeom) <= Vec.Eps,
                 },
-                else => |geom| switch (rhs) {
+                inline else => |geom| switch (rhs) {
                     inline else => |rhsGeom| GJK.distance(@TypeOf(geom.*), geom, @TypeOf(rhsGeom.*), rhsGeom) <= Vec.Eps,
                 }
             };
@@ -224,7 +226,11 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
     };
 }
 
-pub fn GeomTree(comptime N: u32, comptime T: type) type {
+/// A spatial tree holding arbitrary content items. Each item is mapped to a
+/// geometry primitive via `toGeomRef`, which is used for indexing and
+/// intersection queries; the tree itself stores and hands back the content.
+/// Content equality (`==`) is required for duplicate checks and removal.
+pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, comptime toGeomRef: fn (ContentType) GeomRef(N, T)) type {
     return struct {
         spatial: Spatial,
         alloc: std.mem.Allocator,
@@ -232,8 +238,9 @@ pub fn GeomTree(comptime N: u32, comptime T: type) type {
         pub const Vec = vm.Vec(N, T);
         pub const Box = g.Box(N, T);
         pub const GeomRef_ = GeomRef(N, T);
-        pub const GeomArr = std.ArrayListUnmanaged(GeomRef_);
-        pub const Spatial = SpatialTree(N, T, GeomArr);
+        pub const Content = ContentType;
+        pub const ContentArr = std.ArrayListUnmanaged(ContentType);
+        pub const Spatial = SpatialTree(N, T, ContentArr);
         pub const Self = @This();
 
         pub fn init(box: *const Box, maxLevels: u6, alloc_: std.mem.Allocator) Self {
@@ -244,48 +251,106 @@ pub fn GeomTree(comptime N: u32, comptime T: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            var itNodes = self.spatial.nodes.valueIterator();
+            while (itNodes.next()) |node| {
+                node.data.deinit(self.alloc);
+            }
             self.spatial.clear(self.alloc);
         }
 
-        pub fn addGeom(self: *Self, geom: GeomRef_) !void {
-            const geomBox = geom.getBox();
+        pub fn addContent(self: *Self, content: ContentType) !void {
+            const geomBox = toGeomRef(content).getBox();
             const nodeInd = self.spatial.nodeIndex(&geomBox);
-            const node = try self.spatial.getOrAddNode(nodeInd, &GeomArr.empty, self.alloc);
-            std.debug.assert(std.mem.find(GeomRef_, node.data.items, .{geom}) == null);
-            try node.data.append(self.alloc, geom);
+            const node = try self.spatial.getOrAddNode(nodeInd, &ContentArr.empty, self.alloc);
+            std.debug.assert(std.mem.findScalar(ContentType, node.data.items, content) == null);
+            try node.data.append(self.alloc, content);
         }
 
-        pub fn removeGeom(self: *Self, geom: GeomRef_) void {
-            const geomBox = geom.getBox();
+        pub fn removeContent(self: *Self, content: ContentType) void {
+            const geomBox = toGeomRef(content).getBox();
             const nodeInd = self.spatial.nodeIndex(&geomBox);
-            const node = try self.spatial.getNode(nodeInd) orelse return;
-            const geomIdx = std.mem.find(GeomRef_, node.data.items, .{geom}) orelse return;
-            _ = node.data.swapRemove(geomIdx);
+            const node = self.spatial.getNode(nodeInd) orelse return;
+            const contentIdx = std.mem.findScalar(ContentType, node.data.items, content) orelse return;
+            _ = node.data.swapRemove(contentIdx);
         }
 
-        pub const GeomCallback = fn (context: anyopaque, geom: GeomRef_) void;
-        pub fn forAllGeom(self: *const Self, context: anyopaque, callback: GeomCallback) void {
+        pub const ContentCallback = fn (context: ?*anyopaque, content: ContentType) void;
+        pub fn forAllContent(self: *const Self, context: ?*anyopaque, callback: ContentCallback) void {
             var itNodes = self.spatial.iterator();
             while (itNodes.next()) |nodeData| {
-                for (nodeData.node.data.items) |nodeGeom| {
-                    callback(context, nodeGeom);
+                for (nodeData.node.data.items) |nodeContent| {
+                    callback(context, nodeContent);
                 }
             }
         }
 
-        pub fn forIntersectingGeom(self: *const Self, geom: GeomRef_, context: anyopaque, callback: GeomCallback) void {
+        pub fn forIntersectingContent(self: *const Self, geom: GeomRef_, context: ?*anyopaque, callback: ContentCallback) void {
             var itNodes = self.spatial.iterator();
             while (itNodes.next()) |nodeData| {
-                const nodeBoxPtr = GeomRef_.init(Box, &nodeData.box);
-                if (!geom.intersects(nodeBoxPtr)) {
+                var nodeBox = nodeData.box;
+                const nodeBoxRef = GeomRef_.init(Box, &nodeBox);
+                if (!geom.intersects(nodeBoxRef)) {
                     itNodes.skipNodeAndChildren();
                     continue;
                 }
-                for (nodeData.node.data.items) |nodeGeom| {
-                    if (geom.intersects(nodeGeom))
-                        callback(context, nodeGeom);
+                for (nodeData.node.data.items) |nodeContent| {
+                    if (geom.intersects(toGeomRef(nodeContent)))
+                        callback(context, nodeContent);
                 }
             }
         }
     };
+}
+
+const TestBox = g.Box(3, f32);
+
+fn testBoxToGeom(b: *TestBox) GeomRef(3, f32) {
+    return .{ .box = b };
+}
+
+const TestTree = GeomTree(3, f32, *TestBox, testBoxToGeom);
+
+const TestCtx = struct {
+    count: usize = 0,
+};
+
+fn testCountCb(ctx: ?*anyopaque, content: *TestBox) void {
+    const c: *TestCtx = @ptrCast(@alignCast(ctx.?));
+    c.count += 1;
+    _ = content;
+}
+
+test "GeomTree holds arbitrary content mapped to geometry" {
+    const alloc = std.testing.allocator;
+
+    var rootBox = TestBox{ .min = .{ 0, 0, 0 }, .max = .{ 10, 10, 10 } };
+    var tree = TestTree.init(&rootBox, 4, alloc);
+    defer tree.deinit();
+
+    var boxA = TestBox{ .min = .{ 1, 1, 1 }, .max = .{ 2, 2, 2 } };
+    var boxB = TestBox{ .min = .{ 5, 5, 5 }, .max = .{ 6, 6, 6 } };
+
+    try tree.addContent(&boxA);
+    try tree.addContent(&boxB);
+
+    var ctx = TestCtx{};
+    tree.forAllContent(&ctx, testCountCb);
+    try std.testing.expectEqual(@as(usize, 2), ctx.count);
+
+    // a query box overlapping boxA only, not boxB
+    var queryBox = TestBox{ .min = .{ 1.5, 0, 0 }, .max = .{ 10, 1.5, 1.5 } };
+    const query = GeomRef(3, f32).init(TestBox, &queryBox);
+    ctx = .{};
+    tree.forIntersectingContent(query, &ctx, testCountCb);
+    try std.testing.expectEqual(@as(usize, 1), ctx.count);
+
+    tree.removeContent(&boxA);
+
+    ctx = .{};
+    tree.forAllContent(&ctx, testCountCb);
+    try std.testing.expectEqual(@as(usize, 1), ctx.count);
+
+    ctx = .{};
+    tree.forIntersectingContent(query, &ctx, testCountCb);
+    try std.testing.expectEqual(@as(usize, 0), ctx.count);
 }
