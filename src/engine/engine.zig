@@ -1,0 +1,199 @@
+const std = @import("std");
+
+const wgpu = @import("wgpu");
+const wgfx = @import("../render/wgfx.zig");
+const pbr = @import("pbr.zig");
+
+const vm = @import("../math/vec_math.zig");
+const geom = @import("../math/geom.zig");
+const spatial = @import("../math/spatial.zig");
+
+const rc = @import("../util/rc_ptr.zig");
+
+const Vec3 = vm.Vec(3, f32);
+const Mat4 = vm.Mat(4, 4, f32);
+const Transform = geom.Transform(3, f32);
+const Box3 = geom.Box(3, f32);
+
+pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
+pub const LightPtr = rc.SharedPtr(Light, Light);
+pub const MaterialPtr = rc.SharedPtr(Material, Material);
+pub const MeshPtr = rc.SharedPtr(Mesh, Mesh);
+pub const ObjectPtr = rc.SharedPtr(Object, Object);
+
+pub const Engine = struct {
+    device: *wgfx.Device,
+    scene: Scene,
+    pbrShader: ShaderPtr,
+
+    pub const Self = @This();
+
+    pub fn deinit(self: *Self) void {
+        self.scene.deinit();
+        self.pbrShader.clear();
+    }
+
+    pub fn allocator(self: *const Self) std.mem.Allocator {
+        return self.device.alloc;
+    }
+};
+
+pub const ParamsBuffer = struct {
+    content: []u8,
+    buffer: wgfx.Buffer,
+    dirty: bool,
+
+    pub const Self = @This();
+
+    pub fn init(engine: *const Engine, name: []const u8, comptime T: type, content: *const T) !Self {
+        const contentSlice = std.mem.asBytes(content);
+        return .{
+            .content = contentSlice,
+            .buffer = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Uniform, contentSlice),
+            .dirty = true,
+        };
+    }
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        alloc.free(self.content);
+        self.buffer.deinit();
+    }
+
+    pub fn get(self: *const Self, comptime T: type) *const T {
+        std.debug.assert(@sizeOf(T) == self.content.len);
+        return @ptrCast(self.content.ptr);
+    }
+
+    pub fn set(self: *Self, comptime T: type, content: *const T) void {
+        std.debug.assert(@sizeOf(T) == self.content.len);
+        @memcpy(self.content, std.mem.asBytes(content));
+        self.dirty = true;
+    }
+
+    pub fn update(self: *Self) void {
+        if (self.dirty) {
+            self.buffer.write(0, self.content);
+            self.dirty = false;
+        }
+    }
+};
+
+pub const Camera = struct {
+    transform: Transform = .{},
+    proj: Mat4,
+
+    const Self = @This();
+
+    pub fn getView(self: *const Self) Mat4.Simd {
+        return Mat4.inverse(self.transform.toMatrix());
+    }
+
+    pub fn getProj(self: *const Self) Mat4.Simd {
+        return self.proj;
+    }
+};
+
+pub const Light = struct {
+    params: ParamsBuffer,
+
+    const Self = @This();
+
+    pub fn init(engine: *const Engine, name: []const u8, lightParams: *const pbr.Light) !Light {
+        return .{
+            .params = try ParamsBuffer.init(engine, name , pbr.Light, lightParams),
+        };
+    }
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        self.params.deinit(alloc);
+    }
+};
+
+pub const Material = struct {
+    shader: ShaderPtr,
+    params: ParamsBuffer,
+
+    const Self = @This();
+
+    pub fn init(engine: *const Engine, name: []const u8, materialParams: *const pbr.Material) !Self {
+        return .{
+            .shader = engine.pbrShader.copy(),
+            .params = try ParamsBuffer.init(engine, name, pbr.Material, materialParams),
+        };
+    }
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        self.shader.clear(alloc);
+        self.params.deinit(alloc);
+    }
+};
+
+pub const Mesh = struct {
+    vertices: wgfx.Buffer,
+    indices: wgfx.Buffer,
+    numIndices: u32,
+
+    const Self = @This();
+
+    pub fn init(engine: *const Engine, name: []const u8, vertices: []const pbr.Vertex, indices: []const u32) Mesh {
+        return .{
+            .vertices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Vertex, std.mem.asBytes(vertices)),
+            .indices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Index, std.mem.asBytes(indices)),
+            .numIndices = @intCast(indices.len),
+        };
+    }
+
+    pub fn deinit(self: *Self) void {
+        self.vertices.deinit();
+        self.indices.deinit();
+    }
+};
+
+pub const Object = struct {
+    material: MaterialPtr = .{},
+    mesh: MeshPtr = .{},
+    transform: Transform = .{},
+
+    const Self = @This();
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        self.material.clear(alloc);
+        self.mesh.clear(alloc);
+    }
+};
+
+pub const Scene = struct {
+    tree: SpatialTree,
+    light: Light,
+    camera: Camera,
+
+    const Self = @This();
+    const SpatialTree = spatial.GeomTree(3, ObjectPtr);
+
+    pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) Scene {
+        return .{
+            .tree = SpatialTree.init(box, maxLevels, engine.allocator()),
+            .light = Light.init(engine, "sun", .{
+                .lightDirection = Vec3.load(.{1.0, 1.0, 1.0}).normalize(),
+                .lightColor = .{0.8, 0.8, 0.8},
+                .ambientColor = .{0.15, 0.15, 0.15},
+            }),
+            .camera = .{
+                .proj = Mat4.perspective(60, 1.0, 0.1, 500.0),
+            },
+        };
+    }
+
+    pub fn deinit(self: *Self) void {
+        self.light.deinit(self.allocator());
+        self.tree.deinit();
+    }
+
+    pub fn render(self: *const Self) void {
+
+    }
+
+    pub fn allocator(self: *const Self) std.mem.Allocator {
+        return self.tree.alloc;
+    }
+};

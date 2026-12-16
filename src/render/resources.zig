@@ -33,7 +33,7 @@ pub const Buffer = struct {
         return buf;
     }
 
-    pub fn createFromPtr(device: *Device, name: [:0]const u8, usage: wgpu.WGPUBufferUsage, contentPtr: anytype) Buffer {
+    pub fn createFromPtr(device: *Device, name: []const u8, usage: wgpu.WGPUBufferUsage, contentPtr: anytype) Buffer {
         return create(device, name, usage, std.mem.sliceAsBytes(contentPtr[0..1]));
     }
 

@@ -108,6 +108,12 @@ pub fn RcPtr(T: type, weak: bool, Ctx: type) type {
             self.assignInner(inner_, true, alloc);
         }
 
+        pub fn copy(self: *const Self) Self {
+            var new: Self = .{};
+            new.assign(self, .{});
+            return new;
+        }
+
         pub fn data(self: *const Self) ?*Data {
             comptime if (weak) unreachable;
 

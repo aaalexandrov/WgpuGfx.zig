@@ -11,7 +11,6 @@ struct VertexOutput {
 
 struct TransformUniforms {
     modelMatrix: mat4x4f,
-    viewProjectionMatrix: mat4x4f,
     normalMatrix: mat3x3f, // Transpose of inverse model matrix to handle non-uniform scaling
 };
 
@@ -26,6 +25,10 @@ struct LightUniforms {
     lightDirection: vec3f,
     lightColor: vec3f,    
     ambientColor: vec3f,  
+};
+
+struct CameraUniforms {
+    viewProjectionMatrix: mat4x4f,
     viewPos: vec3f,       
 };
 
@@ -33,6 +36,7 @@ struct LightUniforms {
 @group(0) @binding(0) var<uniform> transforms: TransformUniforms;
 @group(0) @binding(1) var<uniform> material: MaterialUniforms;
 @group(0) @binding(2) var<uniform> sceneLighting: LightUniforms;
+@group(0) @binding(3) var<uniform> camera: CameraUniforms;
 
 const PI: f32 = 3.14159265359;
 
@@ -48,7 +52,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     output.normal = transforms.normalMatrix * input.normal;
 
     // Final position output to the rasterizer
-    output.clipPosition = transforms.viewProjectionMatrix * worldPos;
+    output.clipPosition = camera.viewProjectionMatrix * worldPos;
 
     return output;
 }
@@ -92,7 +96,7 @@ fn fresnelSchlick(cosTheta: f32, F0: vec3f) -> vec3f {
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let N = normalize(input.normal);
-    let V = normalize(sceneLighting.viewPos - input.fragPos);
+    let V = normalize(camera.viewPos - input.fragPos);
 
     var F0 = vec3f(0.04);
     F0 = mix(F0, material.albedo, material.metallic);
