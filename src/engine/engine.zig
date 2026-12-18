@@ -32,6 +32,7 @@ pub const Engine = struct {
         var self: Self = undefined;
         self.device = device;
         self.scene = try Scene.init(&self, sceneBox, 10);
+        self.pbrShader = .{};
         try self.pbrShader.allocate(self.allocator(), try wgfx.Shader.createRendering(
             device,
             pbrShaderPath,
@@ -68,14 +69,14 @@ pub const Engine = struct {
 };
 
 pub const ParamsBuffer = struct {
-    content: []u8,
+    content: []align(4) u8,
     buffer: wgfx.Buffer,
     dirty: bool,
 
     pub const Self = @This();
 
     pub fn init(engine: *const Engine, name: []const u8, comptime T: type, content: *const T) !Self {
-        const contentSlice: []u8 = @ptrCast(try engine.allocator().dupe(T, content[0..1]));
+        const contentSlice: []align(4) u8 = @ptrCast(try engine.allocator().dupe(T, content[0..1]));
         return .{
             .content = contentSlice,
             .buffer = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Uniform, contentSlice),
