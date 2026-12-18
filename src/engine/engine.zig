@@ -194,14 +194,19 @@ pub const Mesh = struct {
     vertices: wgfx.Buffer,
     indices: wgfx.Buffer,
     numIndices: u32,
+    bound: geom.Geom(3, f32),
 
     const Self = @This();
 
     pub fn init(engine: *const Engine, name: []const u8, vertices: []const pbr.Vertex, indices: []const u32) Mesh {
+        var box: Box3 = .{};
+        for (vertices) |v|
+            box = box.addPoint(Vec3.load(v.position));
         return .{
             .vertices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Vertex, std.mem.asBytes(vertices)),
             .indices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Index, std.mem.asBytes(indices)),
             .numIndices = @intCast(indices.len),
+            .bound = .{.box = box},
         };
     }
 
@@ -215,19 +220,26 @@ pub const Object = struct {
     material: MaterialPtr = .{},
     mesh: MeshPtr = .{},
     transform: Transform = .{},
-    bound: geom.Geom(3, f32) = .{.sphere = .{}},
 
     const Self = @This();
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
         self.material.clear(alloc);
         self.mesh.clear(alloc);
-        self.bound.deinit(alloc);
     }
 
-    pub fn objectPtrToGeomRef(objPtr: ObjectPtr) geom.GeomRef(3, f32) {
-        // TODO: deal with the object transform
-        return objPtr.data().?.bound.ref();
+    pub fn setTransform(self: *Self, trans: *const Transform) void {
+        self.transform = trans.*;
+    }
+
+    fn objectPtrToBox(objPtr: ObjectPtr) Box3 {
+        const self = objPtr.data().?;
+        return switch (self.mesh.data().?.bound) {
+            .box => |*b| self.transform.transformBox(b),
+            .obox => |*ob| self.transform.transformOBox(ob).getBox(),
+            .sphere => |*s| self.transform.transformSphere(s).getBox(),
+            .convex => |*c| self.transform.transformBox(c.getBox()),
+        };
     }
 };
 
@@ -237,7 +249,7 @@ pub const Scene = struct {
     camera: Camera,
 
     const Self = @This();
-    const SpatialTree = spatial.GeomTree(3, f32, ObjectPtr, Object.objectPtrToGeomRef);
+    const SpatialTree = spatial.GeomTree(3, f32, ObjectPtr, Object.objectPtrToBox);
 
     pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
         return .{
@@ -251,27 +263,36 @@ pub const Scene = struct {
         };
     }
 
+    fn clearObjPtr(ctx: ?*anyopaque, obj: ObjectPtr) void {
+        const self: *Self = @ptrCast(ctx.?);
+        obj.clear(self.allocator());
+    }
+
     pub fn deinit(self: *Self) void {
         const alloc = self.allocator();
         self.light.deinit(alloc);
         self.camera.deinit(alloc);
+        self.tree.forAllContent(self, self, clearObjPtr);
         self.tree.deinit();
     }
 
-    pub fn addObject(obj: ObjectPtr) !void {
-
+    pub fn addObject(self: *Self, obj: ObjectPtr) !void {
+        self.tree.addContent(obj.copy());
     }
 
-    pub fn removeObject(obj: ObjectPtr) void {
-
+    pub fn removeObject(self: *Self, obj: ObjectPtr) void {
+        self.tree.removeContent(obj);
     }
 
-    pub fn setObjectTransform(obj: ObjectPtr) void {
-        
+    pub fn setObjectTransform(self: *Self, obj: ObjectPtr, trans: *const Transform) !void {
+        self.removeObject(obj);
+        obj.data().?.setTransform(trans);
+        try self.addObject(obj);
     }
 
-    pub fn render(self: *const Self) void {
-
+    pub fn render(self: *Self) void {
+        // TODO: implement rendering
+        _ = self;
     }
 
     pub fn allocator(self: *const Self) std.mem.Allocator {

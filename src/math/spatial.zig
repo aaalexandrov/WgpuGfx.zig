@@ -180,7 +180,7 @@ pub fn SpatialTree(comptime N: u32, T: type, D: type) type {
     };
 }
 
-pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, comptime toGeomRef: fn (ContentType) g.GeomRef(N, T)) type {
+pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, comptime toBox: fn (ContentType) g.Box(N, T)) type {
     return struct {
         spatial: Spatial,
         alloc: std.mem.Allocator,
@@ -191,6 +191,7 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
         pub const Content = ContentType;
         pub const ContentArr = std.ArrayListUnmanaged(ContentType);
         pub const Spatial = SpatialTree(N, T, ContentArr);
+        pub const contentToBox = toBox;
         pub const Self = @This();
 
         pub fn init(box: *const Box, maxLevels: u6, alloc_: std.mem.Allocator) Self {
@@ -209,7 +210,7 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
         }
 
         pub fn addContent(self: *Self, content: ContentType) !void {
-            const geomBox = toGeomRef(content).getBox();
+            const geomBox = toBox(content);
             const nodeInd = self.spatial.nodeIndex(&geomBox);
             const node = try self.spatial.getOrAddNode(nodeInd, &ContentArr.empty, self.alloc);
             std.debug.assert(std.mem.findScalar(ContentType, node.data.items, content) == null);
@@ -217,7 +218,7 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
         }
 
         pub fn removeContent(self: *Self, content: ContentType) void {
-            const geomBox = toGeomRef(content).getBox();
+            const geomBox = toBox(content);
             const nodeInd = self.spatial.nodeIndex(&geomBox);
             const node = self.spatial.getNode(nodeInd) orelse return;
             const contentIdx = std.mem.findScalar(ContentType, node.data.items, content) orelse return;
@@ -234,17 +235,15 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
             }
         }
 
-        pub fn forIntersectingContent(self: *const Self, geom: GeomRef, context: ?*anyopaque, callback: ContentCallback) void {
+        pub fn forIntersectingContentBoxes(self: *const Self, queryBox: Box, context: ?*anyopaque, callback: ContentCallback) void {
             var itNodes = self.spatial.iterator();
             while (itNodes.next()) |nodeData| {
-                var nodeBox = nodeData.box;
-                const nodeBoxRef = GeomRef.init(Box, &nodeBox);
-                if (!geom.intersects(nodeBoxRef)) {
+                if (!queryBox.intersects(&nodeData.box)) {
                     itNodes.skipNodeAndChildren();
                     continue;
                 }
                 for (nodeData.node.data.items) |nodeContent| {
-                    if (geom.intersects(toGeomRef(nodeContent)))
+                    if (queryBox.intersects(&toBox(nodeContent)))
                         callback(context, nodeContent);
                 }
             }
@@ -254,8 +253,8 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
 
 const TestBox = g.Box(3, f32);
 
-fn testBoxToGeom(b: *TestBox) g.GeomRef(3, f32) {
-    return .{ .box = b };
+fn testBoxToGeom(b: *TestBox) TestBox {
+    return b.*;
 }
 
 const TestTree = GeomTree(3, f32, *TestBox, testBoxToGeom);
@@ -288,10 +287,9 @@ test "GeomTree holds arbitrary content mapped to geometry" {
     try std.testing.expectEqual(@as(usize, 2), ctx.count);
 
     // a query box overlapping boxA only, not boxB
-    var queryBox = TestBox{ .min = .{ 1.5, 0, 0 }, .max = .{ 10, 1.5, 1.5 } };
-    const query = g.GeomRef(3, f32).init(TestBox, &queryBox);
+    const queryBox = TestBox{ .min = .{ 1.5, 0, 0 }, .max = .{ 10, 1.5, 1.5 } };
     ctx = .{};
-    tree.forIntersectingContent(query, &ctx, testCountCb);
+    tree.forIntersectingContentBoxes(queryBox, &ctx, testCountCb);
     try std.testing.expectEqual(@as(usize, 1), ctx.count);
 
     tree.removeContent(&boxA);
@@ -301,6 +299,6 @@ test "GeomTree holds arbitrary content mapped to geometry" {
     try std.testing.expectEqual(@as(usize, 1), ctx.count);
 
     ctx = .{};
-    tree.forIntersectingContent(query, &ctx, testCountCb);
+    tree.forIntersectingContentBoxes(queryBox, &ctx, testCountCb);
     try std.testing.expectEqual(@as(usize, 0), ctx.count);
 }
