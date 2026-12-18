@@ -393,7 +393,22 @@ pub fn Mat(comptime R: u32, comptime C: u32, comptime T: type) type {
         pub const Rows = R;
         pub const Cols = C;
         pub const Simd = [C]Col.Simd;
+        pub const Arr = [C][R]T;
         pub const Eps = std.math.floatEps(T);
+
+        pub fn load(arr: Arr) Simd {
+            var m: Simd = undefined;
+            inline for (0..C) |c|
+                m[c] = arr[c];
+            return m;
+        }
+
+        pub fn store(m: Simd) Arr {
+            var arr: Arr = undefined;
+            inline for (0..C) |c|
+                arr[c] = m[c];
+            return arr;
+        }
 
         pub fn diag(d: T) Simd {
             var m: Simd = undefined;
@@ -402,7 +417,7 @@ pub fn Mat(comptime R: u32, comptime C: u32, comptime T: type) type {
             return m;
         }
 
-        pub fn toDim(comptime R1: u32, comptime C1: u2, m: Simd, diagPad: T) Mat(R1, C1, T).Simd {
+        pub fn toDim(comptime R1: u32, comptime C1: u32, m: Simd, diagPad: T) Mat(R1, C1, T).Simd {
             const Mat1 = Mat(R1, C1, T);
             var res: Mat1.Simd = undefined;
             inline for (0..C1) |c1| {
@@ -655,6 +670,10 @@ test "Mat" {
     const m4f = Mat(4, 4, f32);
     const a = m4f.diag(1);
     const b = m4f.diag(2);
+
+    const aArr = m4f.store(a);
+    const aFromArr = m4f.load(aArr);
+    try std.testing.expect(m4f.equal(a, aFromArr, 0.0));
 
     const ab = m4f.binaryOp(.Add, a, b);
     const abeq3 = m4f.boolOp(.Equal, ab, m4f.diag(3));

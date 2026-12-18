@@ -7,6 +7,7 @@ const wgfx = @import("render/wgfx.zig");
 const handles = wgfx.handles;
 const font = @import("render/font_render.zig");
 const vm = @import("math/vec_math.zig");
+const eng = @import("engine/engine.zig");
 
 const Mat4 = vm.Mat(4, 4, f32);
 
@@ -99,6 +100,9 @@ pub fn main(init: std.process.Init) !void {
         },
     );
     defer fontShader.deinit();
+
+    var engine: eng.Engine = try eng.Engine.init(&device, &eng.Box3{.min = eng.Vec3.splat(-100.0), .max = eng.Vec3.splat(100)}, "data/pbr.wgsl", surface.format, depthStencilFormat);
+    defer engine.deinit();
 
     var plainVerticesBuffer = wgfx.Buffer.create(&device, "PlainVertices", wgpu.WGPUBufferUsage_Vertex, std.mem.sliceAsBytes(&PlainVertices));
     defer plainVerticesBuffer.deinit();

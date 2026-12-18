@@ -89,7 +89,7 @@ pub fn Rotation(comptime N: u32, comptime T: type) type {
             }
 
             pub fn toMatrix(self: Self) Mat_.Simd {
-                return self.quat.toMatrix();
+                return Quat.toMatrix(self.quat);
             }
 
             pub fn fromMatrix(m: Mat_.Simd) Self {

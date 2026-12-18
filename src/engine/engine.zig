@@ -10,10 +10,10 @@ const spatial = @import("../math/spatial.zig");
 
 const rc = @import("../util/rc_ptr.zig");
 
-const Vec3 = vm.Vec(3, f32);
-const Mat4 = vm.Mat(4, 4, f32);
-const Transform = geom.Transform(3, f32);
-const Box3 = geom.Box(3, f32);
+pub const Vec3 = vm.Vec(3, f32);
+pub const Mat4 = vm.Mat(4, 4, f32);
+pub const Transform = geom.Transform(3, f32);
+pub const Box3 = geom.Box(3, f32);
 
 pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
 pub const LightPtr = rc.SharedPtr(Light, Light);
@@ -28,11 +28,11 @@ pub const Engine = struct {
 
     pub const Self = @This();
 
-    pub fn init(device: *wgfx.Device, sceneBox: *const Box3, pbrShaderPath: []const u8, colorFormat: c_int, depthStencilFormat: c_int) !Self {
+    pub fn init(device: *wgfx.Device, sceneBox: *const Box3, pbrShaderPath: []const u8, colorFormat: c_uint, depthStencilFormat: c_uint) !Self {
         var self: Self = undefined;
         self.device = device;
         self.scene = try Scene.init(&self, sceneBox, 10);
-        try self.pbrShader.allocate(self.allocator(), wgfx.Shader.createRendering(
+        try self.pbrShader.allocate(self.allocator(), try wgfx.Shader.createRendering(
             device,
             pbrShaderPath,
             &[_]wgpu.WGPUVertexBufferLayout{
@@ -59,7 +59,7 @@ pub const Engine = struct {
 
     pub fn deinit(self: *Self) void {
         self.scene.deinit();
-        self.pbrShader.clear();
+        self.pbrShader.clear(self.allocator());
     }
 
     pub fn allocator(self: *const Self) std.mem.Allocator {
@@ -75,7 +75,7 @@ pub const ParamsBuffer = struct {
     pub const Self = @This();
 
     pub fn init(engine: *const Engine, name: []const u8, comptime T: type, content: *const T) !Self {
-        const contentSlice = std.mem.asBytes(content);
+        const contentSlice: []u8 = @ptrCast(try engine.allocator().dupe(T, content[0..1]));
         return .{
             .content = contentSlice,
             .buffer = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Uniform, contentSlice),
@@ -109,16 +109,16 @@ pub const ParamsBuffer = struct {
 
 pub const Camera = struct {
     transform: Transform = .{},
-    proj: Mat4,
+    proj: Mat4.Simd,
     params: ParamsBuffer,
 
     const Self = @This();
 
-    pub fn init(engine: *const Engine, name: [] const u8, transform: *const Transform, proj: *const Mat4) !Self {
+    pub fn init(engine: *const Engine, name: [] const u8, transform: *const Transform, proj: *const Mat4.Simd) !Self {
         var self: Self = .{
             .transform = transform.*,
             .proj = proj.*,
-            .params = ParamsBuffer.init(engine, name, pbr.Camera, &std.mem.zeroes(pbr.Camera)),
+            .params = try ParamsBuffer.init(engine, name, pbr.Camera, &std.mem.zeroes(pbr.Camera)),
         };
         self.updateParams();
         return self;
@@ -148,7 +148,7 @@ pub const Camera = struct {
 
     fn updateParams(self: *Self) void {
         const camParams: pbr.Camera = .{
-            .viewProjectionMatrix = Mat4.mul(self.getProj(), self.getView()),
+            .viewProjectionMatrix = Mat4.store(Mat4.mul(4, self.getProj(), self.getView())),
             .viewPos = self.transform.position,
         };
         self.params.set(pbr.Camera, &camParams);
@@ -210,9 +210,10 @@ pub const Mesh = struct {
         };
     }
 
-    pub fn deinit(self: *Self) void {
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
         self.vertices.deinit();
         self.indices.deinit();
+        self.bound.deinit(alloc);
     }
 };
 
@@ -254,25 +255,26 @@ pub const Scene = struct {
     pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
         return .{
             .tree = SpatialTree.init(box, maxLevels, engine.allocator()),
-            .light = Light.init(engine, "sun", .{
-                .lightDirection = Vec3.load(.{1.0, 1.0, 1.0}).normalize(),
+            .light = try Light.init(engine, "sun", &.{
+                .lightDirection = Vec3.normalize(Vec3.load(.{1.0, 1.0, 1.0})),
                 .lightColor = .{0.8, 0.8, 0.8},
                 .ambientColor = .{0.15, 0.15, 0.15},
             }),
-            .camera = try Camera.init(engine, "Camera", .{}, Mat4.perspective(60, 1.0, 0.1, 500.0)),
+            .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.perspective(60, 1.0, 0.1, 500.0)),
         };
     }
 
     fn clearObjPtr(ctx: ?*anyopaque, obj: ObjectPtr) void {
-        const self: *Self = @ptrCast(ctx.?);
-        obj.clear(self.allocator());
+        const self: *Self = @alignCast(@ptrCast(ctx.?));
+        var o = obj;
+        o.clear(self.allocator());
     }
 
     pub fn deinit(self: *Self) void {
         const alloc = self.allocator();
         self.light.deinit(alloc);
         self.camera.deinit(alloc);
-        self.tree.forAllContent(self, self, clearObjPtr);
+        self.tree.forAllContent(self, clearObjPtr);
         self.tree.deinit();
     }
 
