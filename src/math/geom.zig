@@ -157,7 +157,7 @@ pub fn Transform(comptime N: u32, comptime T: type) type {
         }
 
         pub fn transformBoxAsOBox(self: *const Self, box: *const Box_) OBox {
-            const halfExtent = box.size() * 0.5;
+            const halfExtent = box.size() * Vec.splat(0.5);
             return .{
                 .center = self.transformPoint(box.min + halfExtent),
                 .halfExtent = halfExtent * Vec.splat(self.scale),

@@ -209,11 +209,18 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
             self.spatial.clear(self.alloc);
         }
 
+        fn findContent(node: *Spatial.Node, content: ContentType) ?usize {
+            for (node.data.items, 0..) |item, i| {
+                if (std.meta.eql(item, content)) return i;
+            }
+            return null;
+        }
+
         pub fn addContent(self: *Self, content: ContentType) !void {
             const geomBox = toBox(content);
             const nodeInd = self.spatial.nodeIndex(&geomBox);
             const node = try self.spatial.getOrAddNode(nodeInd, &ContentArr.empty, self.alloc);
-            std.debug.assert(std.mem.findScalar(ContentType, node.data.items, content) == null);
+            std.debug.assert(findContent(node, content) == null);
             try node.data.append(self.alloc, content);
         }
 
@@ -221,7 +228,7 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
             const geomBox = toBox(content);
             const nodeInd = self.spatial.nodeIndex(&geomBox);
             const node = self.spatial.getNode(nodeInd) orelse return;
-            const contentIdx = std.mem.findScalar(ContentType, node.data.items, content) orelse return;
+            const contentIdx = findContent(node, content) orelse return;
             _ = node.data.swapRemove(contentIdx);
         }
 

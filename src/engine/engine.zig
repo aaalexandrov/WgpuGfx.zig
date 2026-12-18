@@ -142,7 +142,7 @@ pub const Camera = struct {
         self.updateParams();
     }
 
-    pub fn setProj(self: *Self, proj: *const Mat4) void {
+    pub fn setProj(self: *Self, proj: *const Mat4.Simd) void {
         self.proj = proj.*;
         self.updateParams();
     }
@@ -204,8 +204,8 @@ pub const Mesh = struct {
         for (vertices) |v|
             box = box.addPoint(Vec3.load(v.position));
         return .{
-            .vertices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Vertex, std.mem.asBytes(vertices)),
-            .indices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Index, std.mem.asBytes(indices)),
+            .vertices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Vertex, std.mem.sliceAsBytes(vertices)),
+            .indices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Index, std.mem.sliceAsBytes(indices)),
             .numIndices = @intCast(indices.len),
             .bound = .{.box = box},
         };
@@ -240,7 +240,7 @@ pub const Object = struct {
             .box => |*b| self.transform.transformBox(b),
             .obox => |*ob| self.transform.transformOBox(ob).getBox(),
             .sphere => |*s| self.transform.transformSphere(s).getBox(),
-            .convex => |*c| self.transform.transformBox(c.getBox()),
+            .convex => |*c| self.transform.transformBox(&c.getBox()),
         };
     }
 };
@@ -280,7 +280,7 @@ pub const Scene = struct {
     }
 
     pub fn addObject(self: *Self, obj: ObjectPtr) !void {
-        self.tree.addContent(obj.copy());
+        try self.tree.addContent(obj.copy());
     }
 
     pub fn removeObject(self: *Self, obj: ObjectPtr) void {

@@ -110,7 +110,10 @@ pub fn RcPtr(T: type, weak: bool, Ctx: type) type {
 
         pub fn copy(self: *const Self) Self {
             var new: Self = .{};
-            new.assign(self, .{});
+            if (self.getInner()) |inner_| {
+                inner_.addRef(Weak);
+                new.inner = inner_;
+            }
             return new;
         }
 
@@ -210,5 +213,5 @@ pub fn RcTest(alloc: std.mem.Allocator) !void {
 }
 
 test "RcPtr" {
-    RcTest(std.testing.allocator);
+    try RcTest(std.testing.allocator);
 }
