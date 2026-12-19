@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const wgpu = @import("wgpu");
+const handles = @import("../render/handles.zig");
 const wgfx = @import("../render/wgfx.zig");
 const pbr = @import("pbr.zig");
 
@@ -11,6 +12,7 @@ const spatial = @import("../math/spatial.zig");
 const rc = @import("../util/rc_ptr.zig");
 
 pub const Vec3 = vm.Vec(3, f32);
+pub const Mat3 = vm.Mat(3, 3, f32);
 pub const Mat4 = vm.Mat(4, 4, f32);
 pub const Transform = geom.Transform(3, f32);
 pub const Box3 = geom.Box(3, f32);
@@ -222,16 +224,43 @@ pub const Object = struct {
     material: MaterialPtr = .{},
     mesh: MeshPtr = .{},
     transform: Transform = .{},
+    params: ParamsBuffer,
+    bindGroup: handles.BindGroup,
 
     const Self = @This();
 
+    pub fn init(engine: *const Engine, name: []const u8, material: MaterialPtr, mesh: MeshPtr, trans: *const Transform) !Object {
+        var self: Self = .{
+            .material = material.copy(),
+            .mesh = mesh.copy(),
+            .params = try ParamsBuffer.init(engine, name, pbr.Transform, &std.mem.zeroes(pbr.Transform)),
+            .bindGroup = undefined,
+        };
+        self.bindGroup = material.data().?.shader.data().?.createBindGroup(name, 0, .{
+            self.params.buffer.buffer, 
+            self.material.data().?.params.buffer.buffer,
+            engine.scene.light.params.buffer.buffer,
+            engine.scene.camera.params.buffer.buffer,
+        }).?;
+        self.setTransform(trans);
+        return self;
+    }
+
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        wgpu.wgpuBindGroupRelease(self.bindGroup);
         self.material.clear(alloc);
         self.mesh.clear(alloc);
+        self.params.deinit(alloc);
     }
 
     pub fn setTransform(self: *Self, trans: *const Transform) void {
         self.transform = trans.*;
+        const transformMat = self.transform.toMatrix();
+        const transParams: pbr.Transform = .{
+            .modelMatrix = Mat4.store(transformMat),
+            .normalMatrix = Mat3.store(Mat4.toDim(3, 3, transformMat, 0)),
+        };
+        self.params.set(pbr.Transform, &transParams);
     }
 
     fn objectPtrToBox(objPtr: ObjectPtr) Box3 {

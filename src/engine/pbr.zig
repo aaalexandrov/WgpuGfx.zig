@@ -8,6 +8,7 @@ pub const Vertex = extern struct {
 pub const Transform = extern struct {
     modelMatrix: [4][4]f32,
     normalMatrix: [3][3]f32,
+    pad_: f32 = 0,
 };
 
 pub const Material = extern struct {

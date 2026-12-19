@@ -8,8 +8,16 @@ const handles = wgfx.handles;
 const font = @import("render/font_render.zig");
 const vm = @import("math/vec_math.zig");
 const eng = @import("engine/engine.zig");
+const pbr = @import("engine/pbr.zig");
 
 const Mat4 = vm.Mat(4, 4, f32);
+const Mat3 = vm.Mat(3, 3, f32);
+const Vec3 = vm.Vec(3, f32);
+const Transform = eng.Transform;
+
+const sceneFovY = std.math.degreesToRadians(60);
+const sceneNear: f32 = 0.1;
+const sceneFar: f32 = 500.0;
 
 
 const PlainUniforms = extern struct {
@@ -27,6 +35,164 @@ const PlainVertices = [_]PlainVertexPosColorUv{
     .{ .pos = .{ 0.5, -0.5, 0.0 }, .color = .{ 0, 1, 0 }, .uv = .{ 0, 1 } },
     .{ .pos = .{ 0.0, 0.5, 0.0 }, .color = .{ 0, 0, 1 }, .uv = .{ 1, 1 } },
 };
+
+const CubeMesh = struct {
+    vertices: [24]pbr.Vertex,
+    indices: [36]u32,
+};
+
+/// An axis aligned cube centred on the origin, `size` is the edge length.
+/// Faces are wound counter clockwise and their normals point outwards.
+fn makeCube(size: f32) CubeMesh {
+    const h = size * 0.5;
+    // One entry per face: the outward normal plus a hint used to build an
+    // orthonormal in-plane basis (u, v) with cross(u, v) == normal.
+    const Face = struct { normal: [3]f32, upHint: [3]f32 };
+    const faces = [_]Face{
+        .{ .normal = .{ 1, 0, 0 }, .upHint = .{ 0, 1, 0 } },
+        .{ .normal = .{ -1, 0, 0 }, .upHint = .{ 0, 1, 0 } },
+        .{ .normal = .{ 0, 1, 0 }, .upHint = .{ 0, 0, -1 } },
+        .{ .normal = .{ 0, -1, 0 }, .upHint = .{ 0, 0, 1 } },
+        .{ .normal = .{ 0, 0, 1 }, .upHint = .{ 0, 1, 0 } },
+        .{ .normal = .{ 0, 0, -1 }, .upHint = .{ 0, 1, 0 } },
+    };
+
+    var res: CubeMesh = undefined;
+    for (faces, 0..) |face, i| {
+        const n = Vec3.normalize(Vec3.load(face.normal));
+        const u = Vec3.normalize(Vec3.cross(Vec3.load(face.upHint), n));
+        const v = Vec3.cross(n, u);
+        const origin = n * @as(Vec3.Simd, @splat(h));
+        const du = u * @as(Vec3.Simd, @splat(h));
+        const dv = v * @as(Vec3.Simd, @splat(h));
+
+        const corners = [4]Vec3.Simd{ origin - du - dv, origin + du - dv, origin + du + dv, origin - du + dv };
+        inline for (corners, 0..) |corner, c| {
+            const vi = i * 4 + c;
+            res.vertices[vi] = .{
+                .position = Vec3.store(corner),
+                .normal = face.normal,
+            };
+            if (c < 2) {
+                const base: u32 = @intCast(i * 6 + c * 3);
+                res.indices[base + 0] = @intCast(vi);
+                res.indices[base + 1] = @intCast(i * 4 + (c + 1) % 4);
+                res.indices[base + 2] = @intCast(i * 4 + (c + 2) % 4);
+            }
+        }
+    }
+    return res;
+}
+
+/// Right handed look at: a camera standing at `eye` and aiming at `target`.
+/// The camera looks along -Z of its own space, which matches Mat4.perspective;
+/// the resulting rotation matrix has the camera axes (right, up, back) as columns.
+fn lookAt(eye: Vec3.Simd, target: Vec3.Simd, worldUp: Vec3.Simd) Transform {
+    const back = Vec3.normalize(eye - target);
+    const right = Vec3.normalize(Vec3.cross(worldUp, back));
+    const up = Vec3.cross(back, right);
+    const camRotation: Mat3.Simd = .{ right, up, back };
+    return .{
+        .position = eye,
+        .rotation = Transform.Rot.fromMatrix(camRotation),
+    };
+}
+
+/// Fills `engine.scene` with a cube at the origin and puts the camera at `eye`,
+/// looking at `target`. Returns a handle to the cube object; the scene keeps its
+/// own reference.
+/// TODO: Scene.render() is still a stub, so nothing draws this scene yet.
+fn initSimpleScene(
+    engine: *eng.Engine,
+    eye: Vec3.Simd,
+    target: Vec3.Simd,
+    worldUp: Vec3.Simd,
+    aspect: f32,
+) !eng.ObjectPtr {
+    const alloc = engine.allocator();
+
+    var meshPtr: eng.MeshPtr = .{};
+    defer meshPtr.clear(alloc); // the scene copies the handle, this one only lives until addObject
+    const cube = makeCube(1.0);
+    try meshPtr.allocate(alloc, eng.Mesh.init(engine, "Cube", &cube.vertices, &cube.indices));
+
+    var materialPtr: eng.MaterialPtr = .{};
+    defer materialPtr.clear(alloc);
+    try materialPtr.allocate(alloc, try eng.Material.init(engine, "CubeMaterial", &.{
+        .albedo = .{ 0.85, 0.45, 0.2 },
+        .roughness = 0.35,
+        .metallic = 0.0,
+        .ao = 1.0,
+    }));
+
+    var cubeObject: eng.ObjectPtr = .{};
+    defer cubeObject.clear(alloc);
+    try cubeObject.allocate(alloc, try eng.Object.init(engine, "Cube", materialPtr, meshPtr, &.{}));
+    try engine.scene.addObject(cubeObject);
+
+    engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
+    engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
+
+    return cubeObject.copy();
+}
+
+const Vec4 = vm.Vec(4, f32);
+
+/// Applies a mat4 to a point (w = 1) and performs the perspective divide.
+fn projectToNdc(m: Mat4.Simd, p: Vec3.Simd) Vec3.Simd {
+    const clip = Mat4.mulMatVec(m, Vec4.Simd{ p[0], p[1], p[2], 1 });
+    return Vec3.load(.{ clip[0], clip[1], clip[2] }) * @as(Vec3.Simd, @splat(1 / clip[3]));
+}
+
+test "makeCube has outward normals and counter clockwise winding" {
+    const cube = makeCube(2.0);
+    for (cube.vertices) |v| {
+        const pos = Vec3.load(v.position);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), Vec3.length(Vec3.load(v.normal)), 1e-5);
+        // every vertex sits on the surface of the cube
+        try std.testing.expectApproxEqAbs(@as(f32, 1), @max(@abs(Vec3.get(pos, 0)), @max(@abs(Vec3.get(pos, 1)), @abs(Vec3.get(pos, 2)))), 1e-5);
+    }
+    var tri: usize = 0;
+    while (tri < cube.indices.len) : (tri += 3) {
+        const a = Vec3.load(cube.vertices[cube.indices[tri]].position);
+        const b = Vec3.load(cube.vertices[cube.indices[tri + 1]].position);
+        const c = Vec3.load(cube.vertices[cube.indices[tri + 2]].position);
+        const n = Vec3.load(cube.vertices[cube.indices[tri]].normal);
+        // cross(b - a, c - a) must point along the outward normal
+        try std.testing.expect(Vec3.dot(Vec3.cross(b - a, c - a), n) > 0.5);
+    }
+}
+
+test "lookAt centres the target in view" {
+    const eye = Vec3.load(.{ 2.5, 1.8, 3.0 });
+    const cam = lookAt(eye, Vec3.splat(0), Vec3.cardinal(1, 1));
+
+    // the camera basis is orthonormal and right handed
+    const r = cam.rotation.toMatrix();
+    try std.testing.expectApproxEqAbs(@as(f32, 1), Vec3.length(r[0]), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), Vec3.dot(r[0], r[1]), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), Vec3.dot(Vec3.cross(r[0], r[1]), r[2]), 1e-5);
+
+    const viewProj = Mat4.mul(4, Mat4.perspective(sceneFovY, 1.6, sceneNear, sceneFar), cam.inverse().toMatrix());
+
+    // the cube at the origin lands dead centre, inside the depth range
+    const ndc = projectToNdc(viewProj, Vec3.splat(0));
+    try std.testing.expectApproxEqAbs(@as(f32, 0), Vec3.get(ndc, 0), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), Vec3.get(ndc, 1), 1e-4);
+    try std.testing.expect(Vec3.get(ndc, 2) > 0.0 and Vec3.get(ndc, 2) < 1.0);
+
+    // depth grows away from the camera, and the range is [0, 1] (Vulkan/WebGPU style)
+    const forward = -Vec3.normalize(eye); // unit view direction: from the eye towards the origin
+    const closer = projectToNdc(viewProj, eye + forward * @as(Vec3.Simd, @splat(1.0)));
+    const further = projectToNdc(viewProj, eye + forward * @as(Vec3.Simd, @splat(6.0)));
+    try std.testing.expect(Vec3.get(closer, 2) > 0.0 and Vec3.get(closer, 2) < Vec3.get(ndc, 2));
+    try std.testing.expect(Vec3.get(further, 2) > Vec3.get(ndc, 2) and Vec3.get(further, 2) < 1.0);
+
+    // a point behind the camera has a negative clip w and gets clipped away
+    const behindPos = eye - forward * @as(Vec3.Simd, @splat(1.0));
+    const behind = Mat4.mulMatVec(viewProj, Vec4.Simd{ behindPos[0], behindPos[1], behindPos[2], 1 });
+    try std.testing.expect(behind[3] < 0.0);
+}
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
@@ -103,6 +269,16 @@ pub fn main(init: std.process.Init) !void {
 
     var engine: eng.Engine = try eng.Engine.init(&device, &eng.Box3{.min = eng.Vec3.splat(-100.0), .max = eng.Vec3.splat(100)}, "data/pbr.wgsl", surface.format, depthStencilFormat);
     defer engine.deinit();
+
+    const startWidth, const startHeight = try getWindowSize(window);
+    var cubeObject = try initSimpleScene(
+        &engine,
+        Vec3.load(.{ 2.5, 1.8, 3.0 }), // eye
+        Vec3.splat(0), // target: the cube at the origin
+        Vec3.cardinal(1, 1), // world up
+        @as(f32, @floatFromInt(startWidth)) / @as(f32, @floatFromInt(startHeight)),
+    );
+    defer cubeObject.clear(engine.allocator());
 
     var plainVerticesBuffer = wgfx.Buffer.create(&device, "PlainVertices", wgpu.WGPUBufferUsage_Vertex, std.mem.sliceAsBytes(&PlainVertices));
     defer plainVerticesBuffer.deinit();
@@ -230,6 +406,12 @@ pub fn main(init: std.process.Init) !void {
         }
         if (needReconfigure) {
             surface.configure(.{ width, height }, wgpu.WGPUPresentMode_Immediate);
+            engine.scene.camera.setProj(&Mat4.perspective(
+                sceneFovY,
+                @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(height)),
+                sceneNear,
+                sceneFar,
+            ));
 
             wgfx.deinitObj(&depthTexture);
             depthTexture = wgfx.Texture.createFromDesc(&device, &wgpu.WGPUTextureDescriptor{
