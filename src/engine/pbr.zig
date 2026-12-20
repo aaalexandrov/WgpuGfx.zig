@@ -18,8 +18,8 @@ pub const Material = extern struct {
 
 pub const Light = extern struct {
     lightDirection: [3]f32 align(16),
-    lightColor: [3]f32,
-    ambientColor: [3]f32,
+    lightColor: [3]f32 align(16),
+    ambientColor: [3]f32 align(16),
 };
 
 pub const Camera = extern struct {

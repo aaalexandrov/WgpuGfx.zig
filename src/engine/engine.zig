@@ -305,7 +305,7 @@ pub const Scene = struct {
         return .{
             .tree = SpatialTree.init(box, maxLevels, engine.allocator()),
             .light = try Light.init(engine, "sun", &.{
-                .lightDirection = Vec3.normalize(Vec3.load(.{ 1.0, 1.0, 1.0 })),
+                .lightDirection = Vec3.normalize(Vec3.load(.{ 1.0, 2.0, 3.0 })),
                 .lightColor = .{ 0.8, 0.8, 0.8 },
                 .ambientColor = .{ 0.15, 0.15, 0.15 },
             }),

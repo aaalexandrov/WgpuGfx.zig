@@ -13,6 +13,7 @@ const pbr = @import("engine/pbr.zig");
 const Mat4 = vm.Mat(4, 4, f32);
 const Mat3 = vm.Mat(3, 3, f32);
 const Vec3 = vm.Vec(3, f32);
+const Quat = vm.Quat(f32);
 const Transform = eng.Transform;
 
 const sceneFovY = std.math.degreesToRadians(60);
@@ -310,9 +311,13 @@ pub fn main(init: std.process.Init) !void {
             if (surfTexViewOrError) |surfTexView| {
                 {
                     const timeNow = std.Io.Timestamp.now(io, .awake);
+                    const timeDelta = durationToSeconds(f64, timePrev.durationTo(timeNow));
+
+                    const camDelta = pollCameraChange(@floatCast(timeDelta));
+                    try engine.scene.camera.setTransform(&engine.scene.camera.transform.compose(&camDelta));
 
                     var msgBuf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&msgBuf, "{d:.2} fps", .{1e9 / @as(f64, @floatFromInt(timePrev.durationTo(timeNow).toNanoseconds()))}) catch unreachable;
+                    const msg = std.fmt.bufPrint(&msgBuf, "{d:.2} fps", .{1.0 / timeDelta}) catch unreachable;
                     timePrev = timeNow;
 
                     fontRender.clear();
@@ -383,6 +388,50 @@ fn getWindowSize(window: *sdl.SDL_Window) !struct { u32, u32 } {
     if (!sdl.SDL_GetWindowSize(window, &width, &height))
         return error.SdlError;
     return .{ @intCast(width), @intCast(height) };
+}
+
+fn durationToSeconds(comptime T: type, duration: std.Io.Duration) T {
+    return @as(T, @floatFromInt(duration.toNanoseconds())) / @as(T, @floatFromInt(std.time.ns_per_s));
+}
+
+fn pollCameraChange(timeDelta: f32) eng.Transform {
+    const keys = sdl.SDL_GetKeyboardState(null);
+
+    var deltaPos = Vec3.splat(0);
+    if (keys[sdl.SDL_SCANCODE_A])
+        deltaPos[0] -= 1;
+    if (keys[sdl.SDL_SCANCODE_D])
+        deltaPos[0] += 1;
+    if (keys[sdl.SDL_SCANCODE_F])
+        deltaPos[1] -= 1;
+    if (keys[sdl.SDL_SCANCODE_R])
+        deltaPos[1] += 1;
+    if (keys[sdl.SDL_SCANCODE_W])
+        deltaPos[2] -= 1;
+    if (keys[sdl.SDL_SCANCODE_S])
+        deltaPos[2] += 1;
+    deltaPos *= @splat(timeDelta * 5.0);
+
+    var deltaAngle = Vec3.splat(0);
+    if (keys[sdl.SDL_SCANCODE_T])
+        deltaAngle[0] -= 1;
+    if (keys[sdl.SDL_SCANCODE_G])
+        deltaAngle[0] += 1;
+    if (keys[sdl.SDL_SCANCODE_E])
+        deltaAngle[1] -= 1;
+    if (keys[sdl.SDL_SCANCODE_Q])
+        deltaAngle[1] += 1;
+    if (keys[sdl.SDL_SCANCODE_Z])
+        deltaAngle[2] -= 1;
+    if (keys[sdl.SDL_SCANCODE_C])
+        deltaAngle[2] += 1;
+    deltaAngle *= @splat(timeDelta * std.math.degreesToRadians(120));
+
+    var deltaRot = Quat.identity();
+    inline for (0..3) |d|
+        deltaRot = Quat.mul(deltaRot, Quat.axisAngle(Vec3.cardinal(@intCast(d), 1.0), deltaAngle[d]));
+
+    return .{ .position = deltaPos, .rotation = .{ .quat = deltaRot } };
 }
 
 /// Converts the return value of an SDL function to an error union.
