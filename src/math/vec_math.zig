@@ -82,6 +82,10 @@ pub fn Vec(comptime N: u32, comptime T: type) type {
             return res;
         }
 
+        pub fn toAffine(v: Simd) @Vector(N - 1, T) {
+            return toDim(N-1, v, undefined) / @as(@Vector(N - 1, T), @splat(v[N-1]));
+        }
+
         pub fn dot(a: Simd, b: Simd) T {
             return @reduce(.Add, a * b);
         }

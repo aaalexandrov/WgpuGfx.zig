@@ -12,10 +12,12 @@ const spatial = @import("../math/spatial.zig");
 const rc = @import("../util/rc_ptr.zig");
 
 pub const Vec3 = vm.Vec(3, f32);
+pub const Vec4 = vm.Vec(4, f32);
 pub const Mat3 = vm.Mat(3, 3, f32);
 pub const Mat4 = vm.Mat(4, 4, f32);
 pub const Transform = geom.Transform(3, f32);
 pub const Box3 = geom.Box(3, f32);
+pub const Convex3 = geom.Convex(3, f32);
 
 pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
 pub const LightPtr = rc.SharedPtr(Light, Light);
@@ -114,21 +116,25 @@ pub const Camera = struct {
     transform: Transform = .{},
     proj: Mat4.Simd,
     params: ParamsBuffer,
+    frustum: Convex3,
 
     const Self = @This();
+    const PostProjBox: Box3 = .{.min = Vec3.load(.{-1, -1, 0}), .max = Vec3.load(.{1, 1, 1})};
 
     pub fn init(engine: *const Engine, name: [] const u8, transform: *const Transform, proj: *const Mat4.Simd) !Self {
         var self: Self = .{
             .transform = transform.*,
             .proj = proj.*,
             .params = try ParamsBuffer.init(engine, name, pbr.Camera, &std.mem.zeroes(pbr.Camera)),
+            .frustum = try Convex3.initFromBox(&PostProjBox, engine.allocator()),
         };
-        self.updateParams();
+        try self.updateParams();
         return self;
     }
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
         self.params.deinit(alloc);
+        self.frustum.deinit(alloc);
     }
 
     pub fn getView(self: *const Self) Mat4.Simd {
@@ -139,22 +145,31 @@ pub const Camera = struct {
         return self.proj;
     }
 
-    pub fn setTransform(self: *Self, transform: *const Transform) void {
+    pub fn setTransform(self: *Self, transform: *const Transform) !void {
         self.transform = transform.*;
-        self.updateParams();
+        try self.updateParams();
     }
 
-    pub fn setProj(self: *Self, proj: *const Mat4.Simd) void {
+    pub fn setProj(self: *Self, proj: *const Mat4.Simd) !void {
         self.proj = proj.*;
-        self.updateParams();
+        try self.updateParams();
     }
 
-    fn updateParams(self: *Self) void {
+    fn updateParams(self: *Self) !void {
+        const viewProj = Mat4.mul(4, self.getProj(), self.getView());
         const camParams: pbr.Camera = .{
-            .viewProjectionMatrix = Mat4.store(Mat4.mul(4, self.getProj(), self.getView())),
+            .viewProjectionMatrix = Mat4.store(viewProj),
             .viewPos = self.transform.position,
         };
         self.params.set(pbr.Camera, &camParams);
+
+        const invViewProj = try Mat4.inverse(viewProj);
+        for (0..8) |c| {
+            const selector = Box3.cornerSelector(@intCast(c));
+            const postProjCorner = @select(f32, selector, PostProjBox.max, PostProjBox.min);
+            const homogenousCorner = Mat4.mulMatVec(invViewProj, Vec3.toDim(4, postProjCorner, 1));
+            self.frustum.vertices[c] = Vec4.toAffine(homogenousCorner);
+        }
     }
 };
 
@@ -263,6 +278,11 @@ pub const Object = struct {
         self.params.set(pbr.Transform, &transParams);
     }
 
+    pub fn update(self: *Self) !void {
+        self.material.data().?.params.update();
+        self.params.update();
+    }
+
     fn objectPtrToBox(objPtr: ObjectPtr) Box3 {
         const self = objPtr.data().?;
         return switch (self.mesh.data().?.bound) {
@@ -294,8 +314,7 @@ pub const Scene = struct {
         };
     }
 
-    fn clearObjPtr(ctx: ?*anyopaque, obj: ObjectPtr) void {
-        const self: *Self = @alignCast(@ptrCast(ctx.?));
+    fn clearObjPtr(self: *Self, obj: ObjectPtr) void {
         var o = obj;
         o.clear(self.allocator());
     }
@@ -322,9 +341,37 @@ pub const Scene = struct {
         try self.addObject(obj);
     }
 
-    pub fn render(self: *Self) void {
-        // TODO: implement rendering
-        _ = self;
+    pub fn render(self: *Self, renderPass: handles.RenderPassEncoder) void {
+        const RenderCtx = struct {
+            scene: *Scene,
+            renderPass: handles.RenderPassEncoder,
+
+            fn renderObj(ctx: *const @This(), objPtr: ObjectPtr) void {
+                const obj = objPtr.data().?;
+                const dist = switch (obj.mesh.data().?.bound) {
+                    inline else => |*geo| geom.GJK(3, f32).distance(Convex3, &ctx.scene.camera.frustum, @TypeOf(geo.*), geo, &obj.transform),
+                };
+                if (dist > 1e-4)
+                    return;
+
+                obj.update() catch @panic("Error updating object!");
+
+                const material = obj.material.data().?;
+                ctx.renderPass.wgpuRenderPassEncoderSetPipeline(material.shader.data().?.pipeline.render);
+                const mesh = obj.mesh.data().?;
+                ctx.renderPass.wgpuRenderPassEncoderSetVertexBuffer(0, mesh.vertices.buffer, 0, mesh.vertices.buffer.wgpuBufferGetSize());
+                ctx.renderPass.wgpuRenderPassEncoderSetIndexBuffer(mesh.indices.buffer, wgpu.WGPUIndexFormat_Uint32, 0, mesh.indices.buffer.wgpuBufferGetSize());
+                ctx.renderPass.wgpuRenderPassEncoderSetBindGroup(0, obj.bindGroup, 0, null);
+                ctx.renderPass.wgpuRenderPassEncoderDrawIndexed(mesh.numIndices, 1, 0, 0, 0);
+            }
+        };
+        const renderCtx: RenderCtx = .{.scene = self, .renderPass = renderPass};
+
+        self.camera.params.update();
+        self.light.params.update();
+
+        const frustumBox = self.camera.frustum.getBox();
+        self.tree.forIntersectingContentBoxes(&frustumBox, &renderCtx, RenderCtx.renderObj);
     }
 
     pub fn allocator(self: *const Self) std.mem.Allocator {

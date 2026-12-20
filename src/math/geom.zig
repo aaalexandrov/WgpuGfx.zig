@@ -361,7 +361,7 @@ pub fn OrientedBox(comptime N: u32, comptime T: type) type {
 }
 
 fn insertBit(v: u32, bitPos: u32, bitVal: u32) u32 {
-    const bitMask: u32 = 1 << bitPos;
+    const bitMask: u32 = @as(u32, 1) << @intCast(bitPos);
     const keepMask: u32 = bitMask - 1;
     const shiftMask = ~keepMask;
     return (v & keepMask) | ((v & shiftMask) << 1) | if (bitVal != 0) bitMask else 0;
@@ -377,14 +377,15 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
         pub const BBox = Box(N, T);
         pub const Self = @This();
 
-        pub fn init(self: *Self, verts: []Vec.Simd, triInds: []u32, alloc: std.mem.Allocator) !void {
-            std.debug.assert(self.isEmpty());
+        pub fn init(verts: []Vec.Simd, triInds: []u32, alloc: std.mem.Allocator) !Self {
+            var self: Self = undefined;
             self.vertices = try alloc.dupe(Vec.Simd, verts);
 
             std.debug.assert(triInds.len % 3 == 0);
             self.triIndices = try alloc.dupe(u32, triInds);
 
             try self.buildIncidence(alloc);
+            return self;
         }
 
         pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
@@ -396,10 +397,10 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
         }
 
         pub fn buildIncidence(self: *Self, alloc: std.mem.Allocator) !void {
-            const lists = try alloc.alloc([]std.ArrayList(u32), self.vertices.len);
+            const lists = try alloc.alloc(std.ArrayList(u32), self.vertices.len);
             defer alloc.free(lists);
             for (lists) |*list|
-                list.* = .empty;
+                 list.* = .empty;
             errdefer for (lists) |*list| 
                 list.deinit(alloc);
             
@@ -409,8 +410,8 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
                 for (0..3) |i| {
                     const ind0 = tri[i];
                     const ind1 = tri[(i+1) % 3];
-                    if (std.mem.find(u32, lists[ind0].items, ind1) == null) {
-                        std.debug.assert(std.mem.find(u32, lists[ind1].items, ind0) == null);
+                    if (std.mem.findScalar(u32, lists[ind0].items, ind1) == null) {
+                        std.debug.assert(std.mem.findScalar(u32, lists[ind1].items, ind0) == null);
                         try lists[ind0].append(alloc, ind1);
                         try lists[ind1].append(alloc, ind0);
                     }
@@ -419,35 +420,35 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
 
             self.vertexIncidence = try alloc.alloc([]u32, self.vertices.len);
             for (self.vertexIncidence, lists) |*incidence, *list| {
-                incidence.* = try list.toOwnedSlice();
+                incidence.* = try list.toOwnedSlice(alloc);
                 std.mem.sort(u32, incidence.*, {}, comptime std.sort.asc(u32));
             }
         }
 
-        pub fn initFromBox(self: *Self, box: *const BBox, alloc: std.mem.Allocator) !void {
+        pub fn initFromBox(box: *const BBox, alloc: std.mem.Allocator) !Self {
             comptime if (N != 3) unreachable;
-            const corners: [8]Vec.Simd = undefined;
-            for (corners, 0..) |*c, i| {
-                const selector = box.cornerSelector(@intCast(i));
+            var corners: [8]Vec.Simd = undefined;
+            for (&corners, 0..) |*c, i| {
+                const selector = BBox.cornerSelector(@intCast(i));
                 c.* = @select(T, selector, box.max, box.min);
             }
-            const triInds: [6*2*3]u32 = undefined;
+            var triInds: [6*2*3]u32 = undefined;
             for (0..N) |d| {
                 for (0..2) |side| {
-                    const corner: [4]u32 = undefined;
+                    var corner: [4]u32 = undefined;
                     for (0..4) |c|
                         corner[c] = insertBit(@intCast(c), @intCast(d), @intCast(side));
-                    const dstInd = d * side * 6;
-                    triInds[dstInd + 0] = corners[0];
-                    triInds[dstInd + 1] = corners[1];
-                    triInds[dstInd + 2] = corners[2];
+                    const dstInd = d * 12 + side * 6;
+                    triInds[dstInd + 0] = corner[0];
+                    triInds[dstInd + 1] = corner[1];
+                    triInds[dstInd + 2] = corner[2];
                     
-                    triInds[dstInd + 3] = corners[1];
-                    triInds[dstInd + 4] = corners[3];
-                    triInds[dstInd + 5] = corners[2];
+                    triInds[dstInd + 3] = corner[1];
+                    triInds[dstInd + 4] = corner[3];
+                    triInds[dstInd + 5] = corner[2];
                 }
             }
-            try init(self, &corners, &triInds);
+            return try init(&corners, &triInds, alloc);
         }
 
         pub fn isEmpty(self: *const Self) bool {

@@ -75,7 +75,14 @@ fn makeCube(size: f32) CubeMesh {
             };
             if (c < 2) {
                 const base: u32 = @intCast(i * 6 + c * 3);
-                res.indices[base + 0] = @intCast(vi);
+                // Split the quad along the v0-v2 diagonal into (0,1,2) and (0,2,3).
+                // The first triangle starts at corner c; the second always starts at
+                // corner 0. Starting it at corner 1 instead would make the two
+                // triangles share a side of the square: they would overlap in the
+                // wedge near that side and leave a triangular hole (apex at the face
+                // centre) near the opposite side.
+                const first: u32 = @intCast(if (c == 0) vi else i * 4);
+                res.indices[base + 0] = @intCast(first);
                 res.indices[base + 1] = @intCast(i * 4 + (c + 1) % 4);
                 res.indices[base + 2] = @intCast(i * 4 + (c + 2) % 4);
             }
@@ -130,8 +137,8 @@ fn initSimpleScene(
     try cubeObject.allocate(alloc, try eng.Object.init(engine, "Cube", materialPtr, meshPtr, &.{}));
     try engine.scene.addObject(cubeObject);
 
-    engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
-    engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
+    try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
+    try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
 
     return cubeObject.copy();
 }
@@ -160,6 +167,26 @@ test "makeCube has outward normals and counter clockwise winding" {
         const n = Vec3.load(cube.vertices[cube.indices[tri]].normal);
         // cross(b - a, c - a) must point along the outward normal
         try std.testing.expect(Vec3.dot(Vec3.cross(b - a, c - a), n) > 0.5);
+    }
+    // Each quad must be split along a diagonal: its two triangles share exactly
+    // one edge, and that edge must join opposite corners (distance 2 around the
+    // quad), not neighbouring ones. Sharing a side would overlap the triangles
+    // near that side and leave a triangular hole with its apex in the middle of
+    // the face, which the winding check above cannot detect.
+    for (0..6) |f| {
+        var shared: [2]usize = undefined;
+        var count: usize = 0;
+        for (cube.indices[f * 6 .. f * 6 + 3]) |a| {
+            for (cube.indices[f * 6 + 3 .. f * 6 + 6]) |b| {
+                if (a == b) {
+                    shared[count] = a % 4;
+                    count += 1;
+                }
+            }
+        }
+        try std.testing.expect(count == 2);
+        const d = if (shared[0] > shared[1]) shared[0] - shared[1] else shared[1] - shared[0];
+        try std.testing.expect(@min(d, 4 - d) == 2);
     }
 }
 
@@ -385,10 +412,12 @@ pub fn main(init: std.process.Init) !void {
                     .depthClearValue = 1.0,
                 });
 
-                renderPass.wgpuRenderPassEncoderSetPipeline(plainShader.pipeline.render);
-                renderPass.wgpuRenderPassEncoderSetVertexBuffer(0, plainVerticesBuffer.buffer, 0, plainVerticesBuffer.buffer.wgpuBufferGetSize());
-                renderPass.wgpuRenderPassEncoderSetBindGroup(0, plainBindGroup, 0, null);
-                renderPass.wgpuRenderPassEncoderDraw(3, 1, 0, 0);
+                // renderPass.wgpuRenderPassEncoderSetPipeline(plainShader.pipeline.render);
+                // renderPass.wgpuRenderPassEncoderSetVertexBuffer(0, plainVerticesBuffer.buffer, 0, plainVerticesBuffer.buffer.wgpuBufferGetSize());
+                // renderPass.wgpuRenderPassEncoderSetBindGroup(0, plainBindGroup, 0, null);
+                // renderPass.wgpuRenderPassEncoderDraw(3, 1, 0, 0);
+
+                engine.scene.render(renderPass);
 
                 fontRender.render(renderPass, .{ width, height });
 
@@ -406,7 +435,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (needReconfigure) {
             surface.configure(.{ width, height }, wgpu.WGPUPresentMode_Immediate);
-            engine.scene.camera.setProj(&Mat4.perspective(
+            try engine.scene.camera.setProj(&Mat4.perspective(
                 sceneFovY,
                 @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(height)),
                 sceneNear,
