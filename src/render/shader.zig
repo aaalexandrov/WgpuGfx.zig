@@ -67,7 +67,7 @@ pub const Shader = struct {
             .primitive = .{
                 .topology = wgpu.WGPUPrimitiveTopology_TriangleList,
                 .frontFace = wgpu.WGPUFrontFace_CCW,
-                .cullMode = wgpu.WGPUCullMode_None,
+                .cullMode = wgpu.WGPUCullMode_Back,
             },
             .multisample = .{ .count = 1, .mask = 0xFFFFFFFF },
             .depthStencil = depthStencil,

@@ -7,7 +7,6 @@ pub const Vertex = extern struct {
 
 pub const Transform = extern struct {
     modelMatrix: [4][4]f32 align(16),
-    normalMatrix: [3][3]f32,
 };
 
 pub const Material = extern struct {
@@ -19,11 +18,11 @@ pub const Material = extern struct {
 
 pub const Light = extern struct {
     lightDirection: [3]f32 align(16),
-    lightColor: [3]f32,    
-    ambientColor: [3]f32,  
+    lightColor: [3]f32,
+    ambientColor: [3]f32,
 };
 
 pub const Camera = extern struct {
     viewProjectionMatrix: [4][4]f32 align(16),
-    viewPos: [3]f32,       
+    viewPos: [3]f32,
 };

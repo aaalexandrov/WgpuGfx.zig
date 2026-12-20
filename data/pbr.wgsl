@@ -11,7 +11,6 @@ struct VertexOutput {
 
 struct TransformUniforms {
     modelMatrix: mat4x4f,
-    normalMatrix: mat3x3f, // Transpose of inverse model matrix to handle non-uniform scaling
 };
 
 struct MaterialUniforms {
@@ -23,13 +22,13 @@ struct MaterialUniforms {
 
 struct LightUniforms {
     lightDirection: vec3f,
-    lightColor: vec3f,    
-    ambientColor: vec3f,  
+    lightColor: vec3f,
+    ambientColor: vec3f,
 };
 
 struct CameraUniforms {
     viewProjectionMatrix: mat4x4f,
-    viewPos: vec3f,       
+    viewPos: vec3f,
 };
 
 // Bind Group Layout
@@ -48,8 +47,13 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     let worldPos = transforms.modelMatrix * vec4f(input.position, 1.0);
     output.fragPos = worldPos.xyz;
 
-    // Transform normal vector using the normal matrix to prevent scaling distortions
-    output.normal = transforms.normalMatrix * input.normal;
+    // assume uniform scaling, no need for inverse transpose
+    let normalMatrix = mat3x3<f32>(
+        transforms.modelMatrix[0].xyz,
+        transforms.modelMatrix[1].xyz,
+        transforms.modelMatrix[2].xyz,
+    );
+    output.normal = normalMatrix * input.normal;
 
     // Final position output to the rasterizer
     output.clipPosition = camera.viewProjectionMatrix * worldPos;
@@ -122,10 +126,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let directLighting = (diffuse + specular) * sceneLighting.lightColor * NdotL;
 
     // Constant isotropic ambient lighting
-    let kA_S = F0; 
+    let kA_S = F0;
     var kA_D = vec3f(1.0) - kA_S;
     kA_D *= (1.0 - material.metallic);
-    
+
     let ambientDiffuse = kA_D * material.albedo * sceneLighting.ambientColor;
     let ambient = ambientDiffuse * material.ao;
 

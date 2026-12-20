@@ -19,23 +19,6 @@ const sceneFovY = std.math.degreesToRadians(60);
 const sceneNear: f32 = 0.1;
 const sceneFar: f32 = 500.0;
 
-
-const PlainUniforms = extern struct {
-    worldViewProj: [4][4]f32 = @bitCast(Mat4.diag(1.0)),
-};
-
-const PlainVertexPosColorUv = extern struct {
-    pos: [3]f32,
-    color: [3]f32,
-    uv: [2]f32,
-};
-
-const PlainVertices = [_]PlainVertexPosColorUv{
-    .{ .pos = .{ -0.5, -0.5, 0.0 }, .color = .{ 1, 0, 0 }, .uv = .{ 0, 0 } },
-    .{ .pos = .{ 0.5, -0.5, 0.0 }, .color = .{ 0, 1, 0 }, .uv = .{ 0, 1 } },
-    .{ .pos = .{ 0.0, 0.5, 0.0 }, .color = .{ 0, 0, 1 }, .uv = .{ 1, 1 } },
-};
-
 const CubeMesh = struct {
     vertices: [24]pbr.Vertex,
     indices: [36]u32,
@@ -245,35 +228,11 @@ pub fn main(init: std.process.Init) !void {
 
     const depthStencilFormat = wgpu.WGPUTextureFormat_Depth32Float;
 
-    var plainShader = try wgfx.Shader.createRendering(
-        &device,
-        "data/plain.wgsl",
-        &[_]wgpu.WGPUVertexBufferLayout{
-            wgfx.getVertexBufferLayout(PlainVertexPosColorUv),
-        },
-        &wgpu.WGPUDepthStencilState{
-            .format = depthStencilFormat,
-            .depthWriteEnabled = wgpu.WGPUOptionalBool_True,
-            .depthCompare = wgpu.WGPUCompareFunction_Less,
-            .stencilReadMask = 0xFFFFFFFF,
-            .stencilWriteMask = 0xFFFFFFFF,
-            .stencilFront = wgfx.defaultStencilFace,
-            .stencilBack = wgfx.defaultStencilFace,
-        },
-        &[_]wgpu.WGPUColorTargetState{
-            .{
-                .format = surface.format,
-                .writeMask = wgpu.WGPUColorWriteMask_All,
-            },
-        },
-    );
-    defer plainShader.deinit();
-
     var fontShader = try wgfx.Shader.createRendering(
         &device,
         "data/plain.wgsl",
         &[_]wgpu.WGPUVertexBufferLayout{
-            wgfx.getVertexBufferLayout(PlainVertexPosColorUv),
+            wgfx.getVertexBufferLayout(font.FontVertexPosColorUv),
         },
         &wgpu.WGPUDepthStencilState{
             .format = depthStencilFormat,
@@ -294,7 +253,7 @@ pub fn main(init: std.process.Init) !void {
     );
     defer fontShader.deinit();
 
-    var engine: eng.Engine = try eng.Engine.init(&device, &eng.Box3{.min = eng.Vec3.splat(-100.0), .max = eng.Vec3.splat(100)}, "data/pbr.wgsl", surface.format, depthStencilFormat);
+    var engine: eng.Engine = try eng.Engine.init(&device, &eng.Box3{ .min = eng.Vec3.splat(-100.0), .max = eng.Vec3.splat(100) }, "data/pbr.wgsl", surface.format, depthStencilFormat);
     defer engine.deinit();
 
     const startWidth, const startHeight = try getWindowSize(window);
@@ -306,13 +265,6 @@ pub fn main(init: std.process.Init) !void {
         @as(f32, @floatFromInt(startWidth)) / @as(f32, @floatFromInt(startHeight)),
     );
     defer cubeObject.clear(engine.allocator());
-
-    var plainVerticesBuffer = wgfx.Buffer.create(&device, "PlainVertices", wgpu.WGPUBufferUsage_Vertex, std.mem.sliceAsBytes(&PlainVertices));
-    defer plainVerticesBuffer.deinit();
-
-    var plainUniforms = PlainUniforms{};
-    var plainUniformsBuffer = wgfx.Buffer.createFromPtr(&device, "PlainUniforms", wgpu.WGPUBufferUsage_Uniform, &plainUniforms);
-    defer plainUniformsBuffer.deinit();
 
     var linearRepeatSampler = wgfx.Sampler.create(&device, &wgpu.WGPUSamplerDescriptor{
         .label = handles.stringView("LinearRepeat"),
@@ -326,32 +278,9 @@ pub fn main(init: std.process.Init) !void {
         .maxAnisotropy = 1,
     });
     defer linearRepeatSampler.deinit();
-    var texData: [512][512][4]u8 = undefined;
-    for (&texData, 0..) |*row, y| {
-        for (row, 0..) |*pixel, x| {
-            const v: u8 = @truncate(255 * ((x / 16 + y / 16) % 2));
-            pixel.* = @splat(v);
-        }
-    }
-    var plainTexture = wgfx.Texture.createFromDesc(&device, &wgpu.WGPUTextureDescriptor{
-        .label = handles.stringView("Texture"),
-        .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopyDst | wgpu.WGPUTextureUsage_StorageBinding,
-        .format = wgpu.WGPUTextureFormat_RGBA8Unorm,
-        .mipLevelCount = wgfx.Texture.getMaxNumLevels(@intCast(texData[0].len), @intCast(texData.len), 1),
-        .size = .{
-            .width = @intCast(texData[0].len),
-            .height = @intCast(texData.len),
-        },
-    });
-    defer plainTexture.deinit();
-    plainTexture.writeLevel(0, 0, std.mem.sliceAsBytes(&texData));
-    device.downsample.downsample(&plainTexture, null);
 
     var fontRender = try font.FontRender.init(&device, "data/font_rgba_10x20.png", &fontShader, &linearRepeatSampler);
     defer fontRender.deinit();
-
-    const plainBindGroup = plainShader.createBindGroup("Plain", 0, .{ plainUniformsBuffer.buffer, linearRepeatSampler.sampler, plainTexture.view }).?;
-    defer wgpu.wgpuBindGroupRelease(plainBindGroup);
 
     var commands = wgfx.Commands.create(&device, "commands");
     defer commands.deinit();
@@ -381,12 +310,6 @@ pub fn main(init: std.process.Init) !void {
             if (surfTexViewOrError) |surfTexView| {
                 {
                     const timeNow = std.Io.Timestamp.now(io, .awake);
-                    const angle = @as(f64, @floatFromInt(timeStart.durationTo(timeNow).toNanoseconds())) / 1e9;
-                    const rot = Mat4.rotate3D(4, @floatCast(angle), .{ 0, 0, -1, 0 });
-                    const wtoh = @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(height));
-                    const ortho = Mat4.orthographic(-1 * wtoh, 1 * wtoh, -1, 1, 0, 1);
-                    plainUniforms.worldViewProj = @bitCast(Mat4.mul(4, ortho, rot));
-                    plainUniformsBuffer.writePtr(0, &plainUniforms);
 
                     var msgBuf: [256]u8 = undefined;
                     const msg = std.fmt.bufPrint(&msgBuf, "{d:.2} fps", .{1e9 / @as(f64, @floatFromInt(timePrev.durationTo(timeNow).toNanoseconds()))}) catch unreachable;
@@ -411,11 +334,6 @@ pub fn main(init: std.process.Init) !void {
                     .depthStoreOp = wgpu.WGPUStoreOp_Store,
                     .depthClearValue = 1.0,
                 });
-
-                // renderPass.wgpuRenderPassEncoderSetPipeline(plainShader.pipeline.render);
-                // renderPass.wgpuRenderPassEncoderSetVertexBuffer(0, plainVerticesBuffer.buffer, 0, plainVerticesBuffer.buffer.wgpuBufferGetSize());
-                // renderPass.wgpuRenderPassEncoderSetBindGroup(0, plainBindGroup, 0, null);
-                // renderPass.wgpuRenderPassEncoderDraw(3, 1, 0, 0);
 
                 engine.scene.render(renderPass);
 

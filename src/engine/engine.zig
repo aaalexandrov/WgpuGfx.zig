@@ -119,9 +119,9 @@ pub const Camera = struct {
     frustum: Convex3,
 
     const Self = @This();
-    const PostProjBox: Box3 = .{.min = Vec3.load(.{-1, -1, 0}), .max = Vec3.load(.{1, 1, 1})};
+    const PostProjBox: Box3 = .{ .min = Vec3.load(.{ -1, -1, 0 }), .max = Vec3.load(.{ 1, 1, 1 }) };
 
-    pub fn init(engine: *const Engine, name: [] const u8, transform: *const Transform, proj: *const Mat4.Simd) !Self {
+    pub fn init(engine: *const Engine, name: []const u8, transform: *const Transform, proj: *const Mat4.Simd) !Self {
         var self: Self = .{
             .transform = transform.*,
             .proj = proj.*,
@@ -180,7 +180,7 @@ pub const Light = struct {
 
     pub fn init(engine: *const Engine, name: []const u8, lightParams: *const pbr.Light) !Light {
         return .{
-            .params = try ParamsBuffer.init(engine, name , pbr.Light, lightParams),
+            .params = try ParamsBuffer.init(engine, name, pbr.Light, lightParams),
         };
     }
 
@@ -224,7 +224,7 @@ pub const Mesh = struct {
             .vertices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Vertex, std.mem.sliceAsBytes(vertices)),
             .indices = wgfx.Buffer.create(engine.device, name, wgpu.WGPUBufferUsage_Index, std.mem.sliceAsBytes(indices)),
             .numIndices = @intCast(indices.len),
-            .bound = .{.box = box},
+            .bound = .{ .box = box },
         };
     }
 
@@ -252,7 +252,7 @@ pub const Object = struct {
             .bindGroup = undefined,
         };
         self.bindGroup = material.data().?.shader.data().?.createBindGroup(name, 0, .{
-            self.params.buffer.buffer, 
+            self.params.buffer.buffer,
             self.material.data().?.params.buffer.buffer,
             engine.scene.light.params.buffer.buffer,
             engine.scene.camera.params.buffer.buffer,
@@ -273,7 +273,6 @@ pub const Object = struct {
         const transformMat = self.transform.toMatrix();
         const transParams: pbr.Transform = .{
             .modelMatrix = Mat4.store(transformMat),
-            .normalMatrix = Mat3.store(Mat4.toDim(3, 3, transformMat, 0)),
         };
         self.params.set(pbr.Transform, &transParams);
     }
@@ -306,9 +305,9 @@ pub const Scene = struct {
         return .{
             .tree = SpatialTree.init(box, maxLevels, engine.allocator()),
             .light = try Light.init(engine, "sun", &.{
-                .lightDirection = Vec3.normalize(Vec3.load(.{1.0, 1.0, 1.0})),
-                .lightColor = .{0.8, 0.8, 0.8},
-                .ambientColor = .{0.15, 0.15, 0.15},
+                .lightDirection = Vec3.normalize(Vec3.load(.{ 1.0, 1.0, 1.0 })),
+                .lightColor = .{ 0.8, 0.8, 0.8 },
+                .ambientColor = .{ 0.15, 0.15, 0.15 },
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.perspective(std.math.degreesToRadians(60), 1.0, 0.1, 500.0)),
         };
@@ -365,7 +364,7 @@ pub const Scene = struct {
                 ctx.renderPass.wgpuRenderPassEncoderDrawIndexed(mesh.numIndices, 1, 0, 0, 0);
             }
         };
-        const renderCtx: RenderCtx = .{.scene = self, .renderPass = renderPass};
+        const renderCtx: RenderCtx = .{ .scene = self, .renderPass = renderPass };
 
         self.camera.params.update();
         self.light.params.update();

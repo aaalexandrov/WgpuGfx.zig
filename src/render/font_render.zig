@@ -43,8 +43,8 @@ pub const FontRender = struct {
         var indices: [maxChars * 6]IndexType = undefined;
         for (0..maxChars) |c| {
             indices[c * 6 + 0] = @intCast(c * 4 + 0);
-            indices[c * 6 + 1] = @intCast(c * 4 + 1);
-            indices[c * 6 + 2] = @intCast(c * 4 + 2);
+            indices[c * 6 + 1] = @intCast(c * 4 + 2);
+            indices[c * 6 + 2] = @intCast(c * 4 + 1);
             indices[c * 6 + 3] = @intCast(c * 4 + 1);
             indices[c * 6 + 4] = @intCast(c * 4 + 2);
             indices[c * 6 + 5] = @intCast(c * 4 + 3);
