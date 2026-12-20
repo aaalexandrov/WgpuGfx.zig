@@ -5,7 +5,7 @@ pub fn minValue(comptime T: type) T {
     return comptime switch (@typeInfo(T)) {
         .float => -std.math.inf(T),
         .int => std.math.minInt(T),
-        else => unreachable
+        else => unreachable,
     };
 }
 
@@ -13,7 +13,7 @@ pub fn maxValue(comptime T: type) T {
     return comptime switch (@typeInfo(T)) {
         .float => std.math.inf(T),
         .int => std.math.maxInt(T),
-        else => unreachable
+        else => unreachable,
     };
 }
 
@@ -56,7 +56,7 @@ pub fn Rotation(comptime N: u32, comptime T: type) type {
             }
 
             pub fn fromMatrix(m: Mat_.Simd) Self {
-                return .{.angle = mat2ToAngle(T, m)};
+                return .{ .angle = mat2ToAngle(T, m) };
             }
 
             pub fn rotateVec(self: Self, v: Vec) Vec.Simd {
@@ -93,7 +93,7 @@ pub fn Rotation(comptime N: u32, comptime T: type) type {
             }
 
             pub fn fromMatrix(m: Mat_.Simd) Self {
-                return .{.quat = Quat.fromMatrix(m)};
+                return .{ .quat = Quat.fromMatrix(m) };
             }
 
             pub fn rotateVec(self: Self, v: Vec.Simd) Vec.Simd {
@@ -104,7 +104,7 @@ pub fn Rotation(comptime N: u32, comptime T: type) type {
                 return Quat.equal(self.quat, rhs.quat, eps);
             }
         },
-        else => unreachable
+        else => unreachable,
     };
 }
 
@@ -201,9 +201,9 @@ pub fn TestTransform() !void {
     try std.testing.expectEqualDeep(ident, identInv);
 
     const trans: Transform3f = .{
-        .rotation = .{.quat = Quatf.axisAngle(Vec3f.Simd{0, 0, 1}, std.math.pi * 0.5) },
+        .rotation = .{ .quat = Quatf.axisAngle(Vec3f.Simd{ 0, 0, 1 }, std.math.pi * 0.5) },
         .scale = 2,
-        .position = Vec3f.Simd{100, 0, 0},
+        .position = Vec3f.Simd{ 100, 0, 0 },
     };
     const transInv = trans.inverse();
     const transInvCompose = trans.compose(&transInv);
@@ -316,7 +316,7 @@ pub fn Box(comptime N: u32, comptime T: type) type {
             std.debug.assert(cornerIdx < NumCorners);
             var selector: Vec.BSimd = undefined;
             inline for (0..N) |i|
-                selector[i] = (cornerIdx & (1<<i)) != 0;
+                selector[i] = (cornerIdx & (1 << i)) != 0;
             return selector;
         }
     };
@@ -391,7 +391,7 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
         pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
             alloc.free(self.vertices);
             alloc.free(self.triIndices);
-            for (self.vertexIncidence) |*incident| 
+            for (self.vertexIncidence) |*incident|
                 alloc.free(incident.*);
             alloc.free(self.vertexIncidence);
         }
@@ -400,16 +400,16 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             const lists = try alloc.alloc(std.ArrayList(u32), self.vertices.len);
             defer alloc.free(lists);
             for (lists) |*list|
-                 list.* = .empty;
-            errdefer for (lists) |*list| 
+                list.* = .empty;
+            errdefer for (lists) |*list|
                 list.deinit(alloc);
-            
+
             var t: u32 = 0;
             while (t < self.triIndices.len) : (t += 3) {
                 const tri = self.triIndices[t .. t + 3];
                 for (0..3) |i| {
                     const ind0 = tri[i];
-                    const ind1 = tri[(i+1) % 3];
+                    const ind1 = tri[(i + 1) % 3];
                     if (std.mem.findScalar(u32, lists[ind0].items, ind1) == null) {
                         std.debug.assert(std.mem.findScalar(u32, lists[ind1].items, ind0) == null);
                         try lists[ind0].append(alloc, ind1);
@@ -432,20 +432,22 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
                 const selector = BBox.cornerSelector(@intCast(i));
                 c.* = @select(T, selector, box.max, box.min);
             }
-            var triInds: [6*2*3]u32 = undefined;
+            var triInds: [6 * 2 * 3]u32 = undefined;
             for (0..N) |d| {
                 for (0..2) |side| {
                     var corner: [4]u32 = undefined;
                     for (0..4) |c|
                         corner[c] = insertBit(@intCast(c), @intCast(d), @intCast(side));
-                    const dstInd = d * 12 + side * 6;
+                    if (side == @intFromBool(d == 1))
+                        std.mem.swap(u32, &corner[1], &corner[2]);
+                    const dstInd = (d * 2 + side) * 6;
                     triInds[dstInd + 0] = corner[0];
                     triInds[dstInd + 1] = corner[1];
                     triInds[dstInd + 2] = corner[2];
-                    
-                    triInds[dstInd + 3] = corner[1];
-                    triInds[dstInd + 4] = corner[3];
-                    triInds[dstInd + 5] = corner[2];
+
+                    triInds[dstInd + 3] = corner[3];
+                    triInds[dstInd + 4] = corner[2];
+                    triInds[dstInd + 5] = corner[1];
                 }
             }
             return try init(&corners, &triInds, alloc);
@@ -483,7 +485,7 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
                 }
                 if (bestIncident) |bestInc|
                     best = bestInc
-                else 
+                else
                     break;
             }
             return best;
@@ -538,7 +540,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
         pub const Self = @This();
 
         pub fn getPoint(self: *const Self, bary: Vec3.Simd) Vec.Simd {
-            return self.points[0] * Vec.splat(bary[0]) 
+            return self.points[0] * Vec.splat(bary[0])
                 + self.points[1] * Vec.splat(bary[1])
                 + self.points[2] * Vec.splat(bary[2]);
         }
@@ -557,7 +559,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
             var bary: Vec3.Simd = undefined;
             if (!(denom > degenerateEps)) {
                 var minDist2 = std.math.inf(T);
-                bary = Vec3.Simd{1, 0, 0};
+                bary = Vec3.Simd{ 1, 0, 0 };
                 for (0..3) |ind| {
                     const nextInd = nextIndex(@intCast(ind));
                     const edge = Edge.fromPoints(triPoints.*[ind], triPoints.*[nextInd]);
@@ -575,7 +577,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
                 const invDenom = 1 / denom;
                 const c1 = (dotP02 * dotVP1 - dotP12 * dotVP2) * invDenom;
                 const c2 = (dotP01 * dotVP2 - dotP12 * dotVP1) * invDenom;
-                bary = Vec3.Simd{1 - c1 - c2, c1, c2};
+                bary = Vec3.Simd{ 1 - c1 - c2, c1, c2 };
             }
             return bary;
         }
@@ -589,7 +591,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
                 0 => 2,
                 1 => 0,
                 2 => 1,
-                else => unreachable
+                else => unreachable,
             };
         }
 
@@ -598,7 +600,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
                 0 => 1,
                 1 => 2,
                 2 => 0,
-                else => unreachable
+                else => unreachable,
             };
         }
 
@@ -639,7 +641,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
                     break :single clamped;
                 },
                 0 => bary,
-                else => unreachable
+                else => unreachable,
             };
         }
 
@@ -659,7 +661,7 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
         pub const Self = @This();
 
         pub fn getPoint(self: *const Self, bary: Vec4.Simd) Vec.Simd {
-            return self.points[0] * Vec.splat(bary[0]) 
+            return self.points[0] * Vec.splat(bary[0])
                 + self.points[1] * Vec.splat(bary[1])
                 + self.points[2] * Vec.splat(bary[2])
                 + self.points[3] * Vec.splat(bary[3]);
@@ -667,11 +669,11 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
 
         pub fn unorientedTriangleIndices(triInd: u32) [3]u32 {
             return switch (triInd) {
-                0 => .{1, 2, 3},
-                1 => .{0, 2, 3},
-                2 => .{0, 1, 3},
-                3 => .{0, 1, 2},
-                else => unreachable
+                0 => .{ 1, 2, 3 },
+                1 => .{ 0, 2, 3 },
+                2 => .{ 0, 1, 3 },
+                3 => .{ 0, 1, 2 },
+                else => unreachable,
             };
         }
 
@@ -686,11 +688,11 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
             if (!std.math.isFinite(oneOverDeterminant)) {
                 // Points are co-planar
                 // Find barycentrics for each side of the pyramid and pick the one that yields the closest point to the target when clamped to the triangle
-                bary = Vec4.Simd{1, 0, 0, 0};
+                bary = Vec4.Simd{ 1, 0, 0, 0 };
                 var minDist = Vec.distance(p, pyrPoints.*[0]);
                 for (0..4) |triInd| {
                     const inds = unorientedTriangleIndices(@intCast(triInd));
-                    const tri: Tri = .{.points=.{pyrPoints.*[inds[0]], pyrPoints.*[inds[1]], pyrPoints.*[inds[2]]}};
+                    const tri: Tri = .{ .points = .{ pyrPoints.*[inds[0]], pyrPoints.*[inds[1]], pyrPoints.*[inds[2]] } };
                     // Triangles already handle their own degeneracy
                     const triBary = tri.barycentricCoords(p);
                     const triClosestBary = tri.clampBary(p, triBary);
@@ -718,7 +720,7 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
                 invM[2][2] =  (m[0][0] * m[1][1] - m[1][0] * m[0][1]) * oneOverDeterminant;
 
                 const params = Mat3.mulMatVec(invM, (p - pyrPoints.*[0]));
-                bary = Vec4.Simd{1 - @reduce(.Add, params), params[0], params[1], params[2]};
+                bary = Vec4.Simd{ 1 - @reduce(.Add, params), params[0], params[1], params[2] };
             }
             return bary;
         }
@@ -738,7 +740,7 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
                 if (Vec4.get(bary, i) >= 0)
                     continue;
                 const inds = unorientedTriangleIndices(@intCast(i));
-                const tri: Tri = .{.points = .{pyrPoints.*[inds[0]], pyrPoints.*[inds[1]], pyrPoints.*[inds[2]]}};
+                const tri: Tri = .{ .points = .{ pyrPoints.*[inds[0]], pyrPoints.*[inds[1]], pyrPoints.*[inds[2]] } };
                 const triBary = tri.barycentricCoords(p);
                 const triBaryClamped = tri.clampBary(p, triBary);
                 const triDist2 = Vec.length2(tri.getPoint(triBaryClamped) - p);
@@ -795,7 +797,7 @@ fn Simplex(comptime N: u32, comptime T: type) type {
         pub fn getPoint(self: *const Self, bary: VecBary.Simd) Vec.Simd {
             std.debug.assert(self.numVertices > 0);
             var p = self.vertices[0] * Vec.splat(bary[0]);
-            for (1..self.numVertices) |i| 
+            for (1..self.numVertices) |i|
                 p += self.vertices[i] * Vec.splat(VecBary.get(bary, i));
             return p;
         }
@@ -813,7 +815,7 @@ fn Simplex(comptime N: u32, comptime T: type) type {
                     break :two bary;
                 },
                 1 => VecBary.cardinal(0, 1),
-                else => unreachable
+                else => unreachable,
             };
         }
 
@@ -828,7 +830,7 @@ fn Simplex(comptime N: u32, comptime T: type) type {
                     break :two clamped;
                 },
                 1 => bary,
-                else => unreachable
+                else => unreachable,
             };
         }
 
@@ -900,9 +902,9 @@ pub fn TestGJK() !void {
     const Box3f = Box(3, f32);
     const GJK3f = GJK(3, f32);
 
-    const box: Box3f = .{.min = Vec3f.splat(-1), .max = Vec3f.splat(1)};
-    const box2: Box3f = .{.min = Vec3f.splat(1), .max = Vec3f.splat(2)};
-    const sphere: Sphere3f = .{.center = Vec3f.Simd{0, 0, 2}, .radius = 0.5};
+    const box: Box3f = .{ .min = Vec3f.splat(-1), .max = Vec3f.splat(1) };
+    const box2: Box3f = .{ .min = Vec3f.splat(1), .max = Vec3f.splat(2) };
+    const sphere: Sphere3f = .{ .center = Vec3f.Simd{ 0, 0, 2 }, .radius = 0.5 };
     const dist = GJK3f.distance(Box3f, &box, Sphere3f, &sphere, &.{});
     try std.testing.expectApproxEqAbs(0.5, dist, 1e-5);
     const dist2 = GJK3f.distance(Box3f, &box, Box3f, &box2, &.{});
@@ -929,11 +931,11 @@ pub fn Geom(comptime N: u32, comptime T: type) type {
 
         pub fn init(comptime G: type, geom: *const G) Self {
             return switch (G) {
-                Box_ => .{.box = geom.*},
-                OBox => .{.obox = geom.*},
-                Sphere_ => .{.sphere = geom.*},
-                Convex_ => .{.convex = geom.*},
-                inline else => unreachable
+                Box_ => .{ .box = geom.* },
+                OBox => .{ .obox = geom.* },
+                Sphere_ => .{ .sphere = geom.* },
+                Convex_ => .{ .convex = geom.* },
+                inline else => unreachable,
             };
         }
 
@@ -946,10 +948,10 @@ pub fn Geom(comptime N: u32, comptime T: type) type {
 
         pub fn ref(self: *Self) GeomRef(N, T) {
             return switch (self.*) {
-                .box => |*box_| .{.box = box_},
-                .obox => |*obox| .{.obox = obox},
-                .sphere => |*sphere_| .{.sphere = sphere_},
-                .convex => |*convex_| .{.convex = convex_},
+                .box => |*box_| .{ .box = box_ },
+                .obox => |*obox| .{ .obox = obox },
+                .sphere => |*sphere_| .{ .sphere = sphere_ },
+                .convex => |*convex_| .{ .convex = convex_ },
             };
         }
     };
@@ -972,11 +974,11 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
 
         pub fn init(comptime G: type, geom: *G) Self {
             return switch (G) {
-                Box_ => .{.box = geom},
-                OBox => .{.obox = geom},
-                Sphere_ => .{.sphere = geom},
-                Convex_ => .{.convex = geom},
-                else => unreachable
+                Box_ => .{ .box = geom },
+                OBox => .{ .obox = geom },
+                Sphere_ => .{ .sphere = geom },
+                Convex_ => .{ .convex = geom },
+                else => unreachable,
             };
         }
 
@@ -994,7 +996,7 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
                 },
                 inline else => |geom| switch (rhs) {
                     inline else => |rhsGeom| GJK_.distance(@TypeOf(geom.*), geom, @TypeOf(rhsGeom.*), rhsGeom, &.{}) <= Vec.Eps,
-                }
+                },
             };
         }
     };

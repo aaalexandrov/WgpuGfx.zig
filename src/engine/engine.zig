@@ -309,7 +309,7 @@ pub const Scene = struct {
                 .lightColor = .{ 0.8, 0.8, 0.8 },
                 .ambientColor = .{ 0.15, 0.15, 0.15 },
             }),
-            .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.perspective(std.math.degreesToRadians(60), 1.0, 0.1, 500.0)),
+            .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
         };
     }
 

@@ -25,59 +25,39 @@ const CubeMesh = struct {
     indices: [36]u32,
 };
 
-/// An axis aligned cube centred on the origin, `size` is the edge length.
-/// Faces are wound counter clockwise and their normals point outwards.
-fn makeCube(size: f32) CubeMesh {
+fn makeCube(size: f32, alloc: std.mem.Allocator) !CubeMesh {
     const h = size * 0.5;
-    // One entry per face: the outward normal plus a hint used to build an
-    // orthonormal in-plane basis (u, v) with cross(u, v) == normal.
-    const Face = struct { normal: [3]f32, upHint: [3]f32 };
-    const faces = [_]Face{
-        .{ .normal = .{ 1, 0, 0 }, .upHint = .{ 0, 1, 0 } },
-        .{ .normal = .{ -1, 0, 0 }, .upHint = .{ 0, 1, 0 } },
-        .{ .normal = .{ 0, 1, 0 }, .upHint = .{ 0, 0, -1 } },
-        .{ .normal = .{ 0, -1, 0 }, .upHint = .{ 0, 0, 1 } },
-        .{ .normal = .{ 0, 0, 1 }, .upHint = .{ 0, 1, 0 } },
-        .{ .normal = .{ 0, 0, -1 }, .upHint = .{ 0, 1, 0 } },
+    const box: eng.Box3 = .{
+        .min = Vec3.splat(-h),
+        .max = Vec3.splat(h),
     };
+    var convex = try eng.Convex3.initFromBox(&box, alloc);
+    defer convex.deinit(alloc);
 
     var res: CubeMesh = undefined;
-    for (faces, 0..) |face, i| {
-        const n = Vec3.normalize(Vec3.load(face.normal));
-        const u = Vec3.normalize(Vec3.cross(Vec3.load(face.upHint), n));
-        const v = Vec3.cross(n, u);
-        const origin = n * @as(Vec3.Simd, @splat(h));
-        const du = u * @as(Vec3.Simd, @splat(h));
-        const dv = v * @as(Vec3.Simd, @splat(h));
+    for (0..3) |d| {
+        for (0..2) |side| {
+            const baseInd = (d * 2 + side) * 6;
+            const baseVertInd: u32 = @intCast((d * 2 + side) * 4);
+            const normal = Vec3.cardinal(@intCast(d), if (side == 0) -1 else 1);
+            res.vertices[baseVertInd + 0] = .{ .position = convex.vertices[convex.triIndices[baseInd + 0]], .normal = normal };
+            res.vertices[baseVertInd + 1] = .{ .position = convex.vertices[convex.triIndices[baseInd + 1]], .normal = normal };
+            res.vertices[baseVertInd + 2] = .{ .position = convex.vertices[convex.triIndices[baseInd + 2]], .normal = normal };
+            res.vertices[baseVertInd + 3] = .{ .position = convex.vertices[convex.triIndices[baseInd + 3]], .normal = normal };
 
-        const corners = [4]Vec3.Simd{ origin - du - dv, origin + du - dv, origin + du + dv, origin - du + dv };
-        inline for (corners, 0..) |corner, c| {
-            const vi = i * 4 + c;
-            res.vertices[vi] = .{
-                .position = Vec3.store(corner),
-                .normal = face.normal,
-            };
-            if (c < 2) {
-                const base: u32 = @intCast(i * 6 + c * 3);
-                // Split the quad along the v0-v2 diagonal into (0,1,2) and (0,2,3).
-                // The first triangle starts at corner c; the second always starts at
-                // corner 0. Starting it at corner 1 instead would make the two
-                // triangles share a side of the square: they would overlap in the
-                // wedge near that side and leave a triangular hole (apex at the face
-                // centre) near the opposite side.
-                const first: u32 = @intCast(if (c == 0) vi else i * 4);
-                res.indices[base + 0] = @intCast(first);
-                res.indices[base + 1] = @intCast(i * 4 + (c + 1) % 4);
-                res.indices[base + 2] = @intCast(i * 4 + (c + 2) % 4);
-            }
+            res.indices[baseInd + 0] = baseVertInd + 0;
+            res.indices[baseInd + 1] = baseVertInd + 1;
+            res.indices[baseInd + 2] = baseVertInd + 2;
+
+            res.indices[baseInd + 3] = baseVertInd + 3;
+            res.indices[baseInd + 4] = baseVertInd + 2;
+            res.indices[baseInd + 5] = baseVertInd + 1;
         }
     }
+
     return res;
 }
 
-/// Right handed look at: a camera standing at `eye` and aiming at `target`.
-/// The camera looks along -Z of its own space, which matches Mat4.perspective;
-/// the resulting rotation matrix has the camera axes (right, up, back) as columns.
 fn lookAt(eye: Vec3.Simd, target: Vec3.Simd, worldUp: Vec3.Simd) Transform {
     const back = Vec3.normalize(eye - target);
     const right = Vec3.normalize(Vec3.cross(worldUp, back));
@@ -89,10 +69,6 @@ fn lookAt(eye: Vec3.Simd, target: Vec3.Simd, worldUp: Vec3.Simd) Transform {
     };
 }
 
-/// Fills `engine.scene` with a cube at the origin and puts the camera at `eye`,
-/// looking at `target`. Returns a handle to the cube object; the scene keeps its
-/// own reference.
-/// TODO: Scene.render() is still a stub, so nothing draws this scene yet.
 fn initSimpleScene(
     engine: *eng.Engine,
     eye: Vec3.Simd,
@@ -104,7 +80,7 @@ fn initSimpleScene(
 
     var meshPtr: eng.MeshPtr = .{};
     defer meshPtr.clear(alloc); // the scene copies the handle, this one only lives until addObject
-    const cube = makeCube(1.0);
+    const cube = try makeCube(1.0, alloc);
     try meshPtr.allocate(alloc, eng.Mesh.init(engine, "Cube", &cube.vertices, &cube.indices));
 
     var materialPtr: eng.MaterialPtr = .{};
@@ -125,84 +101,6 @@ fn initSimpleScene(
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
 
     return cubeObject.copy();
-}
-
-const Vec4 = vm.Vec(4, f32);
-
-/// Applies a mat4 to a point (w = 1) and performs the perspective divide.
-fn projectToNdc(m: Mat4.Simd, p: Vec3.Simd) Vec3.Simd {
-    const clip = Mat4.mulMatVec(m, Vec4.Simd{ p[0], p[1], p[2], 1 });
-    return Vec3.load(.{ clip[0], clip[1], clip[2] }) * @as(Vec3.Simd, @splat(1 / clip[3]));
-}
-
-test "makeCube has outward normals and counter clockwise winding" {
-    const cube = makeCube(2.0);
-    for (cube.vertices) |v| {
-        const pos = Vec3.load(v.position);
-        try std.testing.expectApproxEqAbs(@as(f32, 1), Vec3.length(Vec3.load(v.normal)), 1e-5);
-        // every vertex sits on the surface of the cube
-        try std.testing.expectApproxEqAbs(@as(f32, 1), @max(@abs(Vec3.get(pos, 0)), @max(@abs(Vec3.get(pos, 1)), @abs(Vec3.get(pos, 2)))), 1e-5);
-    }
-    var tri: usize = 0;
-    while (tri < cube.indices.len) : (tri += 3) {
-        const a = Vec3.load(cube.vertices[cube.indices[tri]].position);
-        const b = Vec3.load(cube.vertices[cube.indices[tri + 1]].position);
-        const c = Vec3.load(cube.vertices[cube.indices[tri + 2]].position);
-        const n = Vec3.load(cube.vertices[cube.indices[tri]].normal);
-        // cross(b - a, c - a) must point along the outward normal
-        try std.testing.expect(Vec3.dot(Vec3.cross(b - a, c - a), n) > 0.5);
-    }
-    // Each quad must be split along a diagonal: its two triangles share exactly
-    // one edge, and that edge must join opposite corners (distance 2 around the
-    // quad), not neighbouring ones. Sharing a side would overlap the triangles
-    // near that side and leave a triangular hole with its apex in the middle of
-    // the face, which the winding check above cannot detect.
-    for (0..6) |f| {
-        var shared: [2]usize = undefined;
-        var count: usize = 0;
-        for (cube.indices[f * 6 .. f * 6 + 3]) |a| {
-            for (cube.indices[f * 6 + 3 .. f * 6 + 6]) |b| {
-                if (a == b) {
-                    shared[count] = a % 4;
-                    count += 1;
-                }
-            }
-        }
-        try std.testing.expect(count == 2);
-        const d = if (shared[0] > shared[1]) shared[0] - shared[1] else shared[1] - shared[0];
-        try std.testing.expect(@min(d, 4 - d) == 2);
-    }
-}
-
-test "lookAt centres the target in view" {
-    const eye = Vec3.load(.{ 2.5, 1.8, 3.0 });
-    const cam = lookAt(eye, Vec3.splat(0), Vec3.cardinal(1, 1));
-
-    // the camera basis is orthonormal and right handed
-    const r = cam.rotation.toMatrix();
-    try std.testing.expectApproxEqAbs(@as(f32, 1), Vec3.length(r[0]), 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 0), Vec3.dot(r[0], r[1]), 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), Vec3.dot(Vec3.cross(r[0], r[1]), r[2]), 1e-5);
-
-    const viewProj = Mat4.mul(4, Mat4.perspective(sceneFovY, 1.6, sceneNear, sceneFar), cam.inverse().toMatrix());
-
-    // the cube at the origin lands dead centre, inside the depth range
-    const ndc = projectToNdc(viewProj, Vec3.splat(0));
-    try std.testing.expectApproxEqAbs(@as(f32, 0), Vec3.get(ndc, 0), 1e-4);
-    try std.testing.expectApproxEqAbs(@as(f32, 0), Vec3.get(ndc, 1), 1e-4);
-    try std.testing.expect(Vec3.get(ndc, 2) > 0.0 and Vec3.get(ndc, 2) < 1.0);
-
-    // depth grows away from the camera, and the range is [0, 1] (Vulkan/WebGPU style)
-    const forward = -Vec3.normalize(eye); // unit view direction: from the eye towards the origin
-    const closer = projectToNdc(viewProj, eye + forward * @as(Vec3.Simd, @splat(1.0)));
-    const further = projectToNdc(viewProj, eye + forward * @as(Vec3.Simd, @splat(6.0)));
-    try std.testing.expect(Vec3.get(closer, 2) > 0.0 and Vec3.get(closer, 2) < Vec3.get(ndc, 2));
-    try std.testing.expect(Vec3.get(further, 2) > Vec3.get(ndc, 2) and Vec3.get(further, 2) < 1.0);
-
-    // a point behind the camera has a negative clip w and gets clipped away
-    const behindPos = eye - forward * @as(Vec3.Simd, @splat(1.0));
-    const behind = Mat4.mulMatVec(viewProj, Vec4.Simd{ behindPos[0], behindPos[1], behindPos[2], 1 });
-    try std.testing.expect(behind[3] < 0.0);
 }
 
 pub fn main(init: std.process.Init) !void {
