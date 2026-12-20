@@ -11,7 +11,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "build",
@@ -41,7 +41,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "build",
@@ -71,7 +71,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": "build",
             "presentation": {
@@ -98,7 +98,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "build",
@@ -123,7 +123,7 @@
             "command": "buildReleaseStrip.bat",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}\\tools"
+                "cwd": "${workspaceFolder}\\tools"
             },
             "group": {
                 "kind": "build",
@@ -151,7 +151,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "none",
@@ -180,7 +180,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "none",
@@ -209,7 +209,7 @@
             "command": "zig",
             "type": "shell",
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "none",
