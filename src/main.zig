@@ -219,7 +219,7 @@ pub fn main(init: std.process.Init) !void {
                     timePrev = timeNow;
 
                     fontRender.clear();
-                    fontRender.addLine(msg, .{ 20, 20 }, .{ 0, 0, 1 }, .{ 1, 1 });
+                    fontRender.addLine(msg, .{ 20, 20 }, .{ 1, 1, 0 }, .{ 1, 1 });
                 }
 
                 commands.start();
@@ -229,7 +229,7 @@ pub fn main(init: std.process.Init) !void {
                         .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
                         .loadOp = wgpu.WGPULoadOp_Clear,
                         .storeOp = wgpu.WGPUStoreOp_Store,
-                        .clearValue = .{ .r = 0.3, .g = 0.3, .b = 0.3, .a = 1.0 },
+                        .clearValue = .{ .r = 0.0, .g = 0.0, .b = 1, .a = 1.0 },
                     },
                 }, &wgpu.WGPURenderPassDepthStencilAttachment{
                     .view = depthTexture.?.view,
