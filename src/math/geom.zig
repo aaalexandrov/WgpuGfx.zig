@@ -791,7 +791,6 @@ fn Simplex(comptime N: u32, comptime T: type) type {
                 }
             }
             self.numVertices = nextVert;
-            std.debug.assert(self.numVertices < N + 1);
         }
 
         pub fn getPoint(self: *const Self, bary: VecBary.Simd) Vec.Simd {
@@ -883,6 +882,8 @@ pub fn GJK(comptime N: u32, comptime T: type) type {
                         return @sqrt(minDotPP);
                 }
                 simplex.reduceToSupportOfBary(pBary);
+                if (simplex.numVertices == N + 1)
+                    return 0;
                 va = a.support(p);
                 vb = bTransform.transformPoint(b.support(bInverseRot.rotateVec(-p)));
                 v = va - vb;
