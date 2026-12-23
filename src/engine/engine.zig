@@ -284,12 +284,7 @@ pub const Object = struct {
 
     fn objectPtrToBox(objPtr: ObjectPtr) Box3 {
         const self = objPtr.data().?;
-        return switch (self.mesh.data().?.bound) {
-            .box => |*b| self.transform.transformBox(b),
-            .obox => |*ob| self.transform.transformOBox(ob).getBox(),
-            .sphere => |*s| self.transform.transformSphere(s).getBox(),
-            .convex => |*c| self.transform.transformBox(&c.getBox()),
-        };
+        return self.mesh.data().?.bound.ref().getBoxWhenTransformed(&self.transform);
     }
 };
 

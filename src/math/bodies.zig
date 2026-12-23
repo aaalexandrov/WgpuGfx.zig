@@ -48,12 +48,7 @@ pub fn Body(comptime N: u32, comptime T: type) type {
         }
 
         pub fn toBox(self: *const Self) Box {
-            return switch (self.shape) {
-                .box => |*b| self.transform.transformBox(b),
-                .obox => |*ob| self.transform.transformOBox(ob).getBox(),
-                .sphere => |*s| self.transform.transformSphere(s).getBox(),
-                .convex => |*c| self.transform.transformBox(&c.getBox()),
-            };
+            return self.shape.getBoxWhenTransformed(&self.transform);
         }
     };
 }

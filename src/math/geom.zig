@@ -20,10 +20,7 @@ pub fn maxValue(comptime T: type) T {
 pub fn angleToMat2(comptime T: type, angle: T) vm.Mat(2, 2, T).Simd {
     const s = @sin(angle);
     const c = @cos(angle);
-    return .{
-        .{c, -s},
-        .{s, c}
-    };
+    return .{ .{ c, -s }, .{ s, c } };
 }
 
 pub fn mat2ToAngle(comptime T: type, m: vm.Mat(2, 2, T).Simd) T {
@@ -184,9 +181,7 @@ pub fn Transform(comptime N: u32, comptime T: type) type {
         }
 
         pub fn isEqual(self: *const Self, rhs: *const Self, eps: T) bool {
-            return std.math.approxEqAbs(T, self.scale, rhs.scale, eps)
-                and Vec.equal(self.position, rhs.position, eps)
-                and self.rotation.equal(rhs.rotation, eps);
+            return std.math.approxEqAbs(T, self.scale, rhs.scale, eps) and Vec.equal(self.position, rhs.position, eps) and self.rotation.equal(rhs.rotation, eps);
         }
     };
 }
@@ -403,6 +398,7 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
 
         pub const Vec = vm.Vec(N, T);
         pub const BBox = Box(N, T);
+        pub const Transform_ = Transform(N, T);
         pub const Self = @This();
 
         pub fn init(verts: []Vec.Simd, triInds: []u32, alloc: std.mem.Allocator) !Self {
@@ -494,8 +490,18 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             return box;
         }
 
-        pub fn getBoxWhenTransformed(self: *const Self, transform: *const Transform) BBox {
-
+        pub fn getBoxWhenTransformed(self: *const Self, transform: *const Transform_) BBox {
+            var box: BBox = undefined;
+            const invRot = Transform_.Rot.inverse(transform.rotation);
+            inline for (0..2) |facing| {
+                inline for (0..N) |d| {
+                    const dir = Vec.cardinal(d, if (facing == 0) -1 else 1);
+                    const sup = self.support(invRot.rotateVec(dir));
+                    const dst = if (facing == 0) &box.min else &box.max;
+                    dst.*[d] = transform.transformPoint(sup)[d];
+                }
+            }
+            return box;
         }
 
         pub fn anyPoint(self: *const Self) Vec.Simd {
@@ -617,9 +623,7 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
         pub const Self = @This();
 
         pub fn getPoint(self: *const Self, bary: Vec3.Simd) Vec.Simd {
-            return self.points[0] * Vec.splat(bary[0])
-                + self.points[1] * Vec.splat(bary[1])
-                + self.points[2] * Vec.splat(bary[2]);
+            return self.points[0] * Vec.splat(bary[0]) + self.points[1] * Vec.splat(bary[1]) + self.points[2] * Vec.splat(bary[2]);
         }
 
         pub fn barycentricCoordsFromPoints(triPoints: *const [3]Vec.Simd, v: Vec.Simd) Vec3.Simd {
@@ -756,10 +760,7 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
         pub const Self = @This();
 
         pub fn getPoint(self: *const Self, bary: Vec4.Simd) Vec.Simd {
-            return self.points[0] * Vec.splat(bary[0])
-                + self.points[1] * Vec.splat(bary[1])
-                + self.points[2] * Vec.splat(bary[2])
-                + self.points[3] * Vec.splat(bary[3]);
+            return self.points[0] * Vec.splat(bary[0]) + self.points[1] * Vec.splat(bary[1]) + self.points[2] * Vec.splat(bary[2]) + self.points[3] * Vec.splat(bary[3]);
         }
 
         pub fn unorientedTriangleIndices(triInd: u32) [3]u32 {
@@ -804,15 +805,15 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
                 }
             } else {
                 var invM: Mat3.Simd = undefined;
-                invM[0][0] =  (m[1][1] * m[2][2] - m[2][1] * m[1][2]) * oneOverDeterminant;
+                invM[0][0] = (m[1][1] * m[2][2] - m[2][1] * m[1][2]) * oneOverDeterminant;
                 invM[1][0] = -(m[1][0] * m[2][2] - m[2][0] * m[1][2]) * oneOverDeterminant;
-                invM[2][0] =  (m[1][0] * m[2][1] - m[2][0] * m[1][1]) * oneOverDeterminant;
+                invM[2][0] = (m[1][0] * m[2][1] - m[2][0] * m[1][1]) * oneOverDeterminant;
                 invM[0][1] = -(m[0][1] * m[2][2] - m[2][1] * m[0][2]) * oneOverDeterminant;
-                invM[1][1] =  (m[0][0] * m[2][2] - m[2][0] * m[0][2]) * oneOverDeterminant;
+                invM[1][1] = (m[0][0] * m[2][2] - m[2][0] * m[0][2]) * oneOverDeterminant;
                 invM[2][1] = -(m[0][0] * m[2][1] - m[2][0] * m[0][1]) * oneOverDeterminant;
-                invM[0][2] =  (m[0][1] * m[1][2] - m[1][1] * m[0][2]) * oneOverDeterminant;
+                invM[0][2] = (m[0][1] * m[1][2] - m[1][1] * m[0][2]) * oneOverDeterminant;
                 invM[1][2] = -(m[0][0] * m[1][2] - m[1][0] * m[0][2]) * oneOverDeterminant;
-                invM[2][2] =  (m[0][0] * m[1][1] - m[1][0] * m[0][1]) * oneOverDeterminant;
+                invM[2][2] = (m[0][0] * m[1][1] - m[1][0] * m[0][1]) * oneOverDeterminant;
 
                 const params = Mat3.mulMatVec(invM, (p - pyrPoints.*[0]));
                 bary = Vec4.Simd{ 1 - @reduce(.Add, params), params[0], params[1], params[2] };
@@ -1065,6 +1066,7 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
         pub const OBox = OrientedBox(N, T);
         pub const Sphere_ = Sphere(N, T);
         pub const Convex_ = Convex(N, T);
+        pub const Transform_ = Transform(N, T);
         pub const GJK_ = GJK(N, T);
         pub const Self = @This();
 
@@ -1081,6 +1083,15 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
         pub fn getBox(self: Self) Box_ {
             return switch (self) {
                 inline else => |geom| geom.getBox(),
+            };
+        }
+
+        pub fn getBoxWhenTransformed(self: Self, transform: *const Transform_) Box_ {
+            return switch (self) {
+                .box => |b| transform.transformBox(b),
+                .obox => |ob| transform.transformOBox(ob).getBox(),
+                .sphere => |s| transform.transformSphere(s).getBox(),
+                .convex => |c| c.getBoxWhenTransformed(transform),
             };
         }
 
