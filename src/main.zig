@@ -308,7 +308,12 @@ fn pollCameraChange(timeDelta: f32) eng.Transform {
         deltaPos[2] -= 1;
     if (keys[sdl.SDL_SCANCODE_S])
         deltaPos[2] += 1;
-    deltaPos *= @splat(timeDelta * 5.0);
+    var speed: f32 = 5.0;
+    if (keys[sdl.SDL_SCANCODE_LSHIFT])
+        speed *= 4;
+    if (keys[sdl.SDL_SCANCODE_LCTRL])
+        speed /= 4;
+    deltaPos *= @splat(timeDelta * speed);
 
     var deltaAngle = Vec3.splat(0);
     if (keys[sdl.SDL_SCANCODE_T])

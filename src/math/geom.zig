@@ -240,6 +240,18 @@ pub fn Sphere(comptime N: u32, comptime T: type) type {
             return self.center;
         }
 
+        pub fn getCenter(self: *const Self) Vec.Simd {
+            return self.center;
+        }
+
+        pub fn getVolume(self: *const Self) T {
+            return switch (N) {
+                2 => std.math.pi * self.radius * self.radius,
+                3 => std.math.pi * 4.0 / 3.0 * self.radius * self.radius * self.radius,
+                else => unreachable,
+            };
+        }
+
         pub fn support(self: *const Self, dir: Vec.Simd) Vec.Simd {
             return self.center - Vec.normalize(dir) * Vec.splat(self.radius);
         }
@@ -298,7 +310,15 @@ pub fn Box(comptime N: u32, comptime T: type) type {
         }
 
         pub fn anyPoint(self: *const Self) Vec.Simd {
+            return getCenter(self);
+        }
+
+        pub fn getCenter(self: *const Self) Vec.Simd {
             return (self.min + self.max) * Vec.splat(0.5);
+        }
+
+        pub fn getVolume(self: *const Self) T {
+            return @reduce(.Mul, @max(self.max - self.min, @as(Vec.Simd, @splat(0))));
         }
 
         pub fn support(self: *const Self, dir: Vec.Simd) Vec.Simd {
@@ -350,6 +370,14 @@ pub fn OrientedBox(comptime N: u32, comptime T: type) type {
 
         pub fn anyPoint(self: *const Self) Vec.Simd {
             return self.center;
+        }
+
+        pub fn getCenter(self: *const Self) Vec.Simd {
+            return self.center;
+        }
+
+        pub fn getVolume(self: *const Self) T {
+            return @reduce(.Mul, @max(self.halfExtent, @as(Vec.Simd, @splat(0))) * @as(Vec.Simd, @splat(2)));
         }
 
         pub fn support(self: *const Self, dir: Vec.Simd) Vec.Simd {
@@ -466,8 +494,57 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             return box;
         }
 
+        pub fn getBoxWhenTransformed(self: *const Self, transform: *const Transform) BBox {
+
+        }
+
         pub fn anyPoint(self: *const Self) Vec.Simd {
             return self.vertices[0];
+        }
+
+        pub fn getVerticesAverage(self: *const Self) Vec.Simd {
+            var avg = self.vertices[0];
+            for (self.vertices[1..self.vertices.len]) |v|
+                avg += v;
+            return avg / @as(Vec.Simd, @splat(@floatFromInt(self.vertices.len)));
+        }
+
+        pub fn getCenter(self: *const Self) Vec.Simd {
+            const Cent = struct {
+                volume: T = 0,
+                center: Vec.Simd = @splat(0),
+                fn addCenter(ctx: *@This(), pyr: *const Pyramid(N, T)) void {
+                    const volume = pyr.getVolume();
+                    ctx.volume += volume;
+                    ctx.center += pyr.getCenter() * @as(Vec.Simd, @splat(volume));
+                }
+            };
+            var cent: Cent = .{};
+            self.forPyramids(&cent, Cent.addCenter);
+            return cent.center / @as(Vec.Simd, @splat(cent.volume));
+        }
+
+        pub fn getVolume(self: *const Self) T {
+            const Vol = struct {
+                volume: T = 0,
+                fn addVolume(ctx: *@This(), pyr: *const Pyramid(N, T)) void {
+                    ctx.volume += pyr.getVolume();
+                }
+            };
+            var vol: Vol = .{};
+            self.forPyramids(&vol, Vol.addVolume);
+            return vol.volume;
+        }
+
+        fn forPyramids(self: *const Self, context: anytype, comptime callback: fn (ctx: @TypeOf(context), pyr: *const Pyramid(N, T)) void) void {
+            var pyr: Pyramid(N, T) = undefined;
+            pyr.points[3] = self.getVerticesAverage();
+            var triInd: usize = 0;
+            while (triInd < self.triIndices.len) : (triInd += 3) {
+                inline for (0..3) |i|
+                    pyr.points[i] = self.vertices[self.triIndices[triInd + i]];
+                callback(&pyr);
+            }
         }
 
         pub fn supportVertexIndex(self: *const Self, dir: Vec.Simd) u32 {
@@ -647,6 +724,24 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
 
         pub fn clampBary(self: *const Self, p: Vec.Simd, bary: Vec3.Simd) Vec3.Simd {
             return clampBaryFromPoints(&self.points, p, bary);
+        }
+
+        pub fn getCenter(self: *const Self) Vec.Simd {
+            var avg = self.points[0];
+            inline for (self.points[1..4]) |p|
+                avg += p;
+            return avg / @as(Vec.Simd, @splat(4));
+        }
+
+        pub fn orientedVolume(self: *const Self) T {
+            const p01 = self.points[1] - self.points[0];
+            const p02 = self.points[2] - self.points[0];
+            const p03 = self.points[3] - self.points[0];
+            return Vec.dot(p01, Vec.cross(p02, p03)) / 6.0;
+        }
+
+        pub fn getVolume(self: *const Self) T {
+            return @abs(self.orientedVolume());
         }
     };
 }
@@ -998,6 +1093,18 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
                 inline else => |geom| switch (rhs) {
                     inline else => |rhsGeom| GJK_.distance(@TypeOf(geom.*), geom, @TypeOf(rhsGeom.*), rhsGeom, &.{}) <= Vec.Eps,
                 },
+            };
+        }
+
+        pub fn getCenter(self: Self) Vec.Simd {
+            return switch (self) {
+                inline else => |geom| geom.getCenter(),
+            };
+        }
+
+        pub fn getVolume(self: Self) T {
+            return switch (self) {
+                inline else => |geom| geom.getVolume(),
             };
         }
     };
