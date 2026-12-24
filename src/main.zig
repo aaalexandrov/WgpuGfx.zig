@@ -99,7 +99,6 @@ fn initSimpleScene(
     try cubeObject.data().?.setBody(1.0, engine.scene.allocator());
     const cubeBody = cubeObject.data().?.body.?;
     cubeBody.velocity = Vec3.load(.{10, 0, 25});
-    cubeBody.acceleration = Vec3.load(.{0, 0, -10});
 
     try cubeObject.data().?.setScene(&engine.scene, engine.scene.allocator());
 

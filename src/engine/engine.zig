@@ -9,7 +9,7 @@ const pbr = @import("pbr.zig");
 const vm = @import("../math/vec_math.zig");
 const geom = @import("../math/geom.zig");
 const spatial = @import("../math/spatial.zig");
-const bodies = @import("../math/bodies.zig");
+const bodies = @import("../math/bodies.zig").Bodies(3, f32);
 
 const rc = @import("../util/rc_ptr.zig");
 
@@ -21,7 +21,6 @@ pub const Mat4 = vm.Mat(4, 4, f32);
 pub const Transform = geom.Transform(3, f32);
 pub const Box3 = geom.Box(3, f32);
 pub const Convex3 = geom.Convex(3, f32);
-pub const Body3 = bodies.Body(3, f32);
 
 pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
 pub const LightPtr = rc.SharedPtr(Light, Light);
@@ -299,7 +298,7 @@ pub const Object = struct {
     mesh: MeshPtr = .{},
     transform: Transform = .{},
     scene: ?*Scene = null,
-    body: ?*Body3 = null,
+    body: ?*bodies.Body = null,
     params: ParamsBuffer,
     bindGroup: handles.BindGroup,
 
@@ -347,8 +346,8 @@ pub const Object = struct {
 
     pub fn setBody(self: *Self, density: f32, alloc: std.mem.Allocator) !void {
         std.debug.assert(self.body == null);
-        self.body = try alloc.create(Body3);
-        self.body.?.* = Body3.init(self.mesh.data().?.bound.ref(), density);
+        self.body = try alloc.create(bodies.Body);
+        self.body.?.* = bodies.Body.init(self.mesh.data().?.bound.ref(), density);
     }
 
     pub fn setTransform(self: *Self, trans: *const Transform) !void {
@@ -374,6 +373,8 @@ pub const Object = struct {
 
     pub fn update(self: *Self, deltaTime: f32) void {
         if (self.body) |body| {
+            const scene = self.scene.?;
+            scene.gravity.application.apply(body);
             body.update(deltaTime);
             self.setTransform(&body.getTransform()) catch unreachable;
 
@@ -399,6 +400,7 @@ pub const Scene = struct {
     tree: SpatialTree,
     light: Light,
     camera: Camera,
+    gravity: bodies.ConstantAcceleration,
 
     const Self = @This();
     const SpatialTree = spatial.GeomTree(3, f32, ObjectPtr, Object.objectPtrToBox);
@@ -412,6 +414,7 @@ pub const Scene = struct {
                 .ambientColor = .{ 0.15, 0.15, 0.15 },
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
+            .gravity = .{.acceleration = Vec3.load(.{0, 0, -10})},
         };
     }
 
