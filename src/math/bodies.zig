@@ -25,12 +25,12 @@ pub fn Body(comptime N: u32, comptime T: type) type {
             return .{
                 .shape = shape,
                 .center = shape.getCenter(),
-                .volume = shape.getVolume() * density,
+                .mass = shape.getVolume() * density,
             };
         }
 
         pub fn getTransform(self: *const Self) Transform {
-            return Transform.compose(self.transform, &.{ .position = -self.center });
+            return self.transform.compose(&.{ .position = -self.center });
         }
 
         pub fn setTransform(self: *Self, transform: *const Transform) void {
@@ -42,9 +42,10 @@ pub fn Body(comptime N: u32, comptime T: type) type {
         }
 
         pub fn update(self: *Self, deltaTime: T) void {
-            self.transform.position += self.velocity * deltaTime + self.acceleration * deltaTime * deltaTime / 2;
-            self.velocity += self.acceleration * deltaTime;
-            self.velocity *= std.math.pow(self.damping, deltaTime);
+            const deltaTimeVec: Vec.Simd = @splat(deltaTime);
+            self.transform.position += self.velocity * deltaTimeVec + self.acceleration * deltaTimeVec * deltaTimeVec * @as(Vec.Simd, @splat(0.5));
+            self.velocity += self.acceleration * deltaTimeVec;
+            self.velocity *= @splat(std.math.pow(T, self.damping, deltaTime));
         }
 
         pub fn toBox(self: *const Self) Box {

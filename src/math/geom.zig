@@ -549,7 +549,7 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             while (triInd < self.triIndices.len) : (triInd += 3) {
                 inline for (0..3) |i|
                     pyr.points[i] = self.vertices[self.triIndices[triInd + i]];
-                callback(&pyr);
+                callback(context, &pyr);
             }
         }
 
@@ -729,24 +729,6 @@ pub fn Triangle(comptime N: u32, comptime T: type) type {
         pub fn clampBary(self: *const Self, p: Vec.Simd, bary: Vec3.Simd) Vec3.Simd {
             return clampBaryFromPoints(&self.points, p, bary);
         }
-
-        pub fn getCenter(self: *const Self) Vec.Simd {
-            var avg = self.points[0];
-            inline for (self.points[1..4]) |p|
-                avg += p;
-            return avg / @as(Vec.Simd, @splat(4));
-        }
-
-        pub fn orientedVolume(self: *const Self) T {
-            const p01 = self.points[1] - self.points[0];
-            const p02 = self.points[2] - self.points[0];
-            const p03 = self.points[3] - self.points[0];
-            return Vec.dot(p01, Vec.cross(p02, p03)) / 6.0;
-        }
-
-        pub fn getVolume(self: *const Self) T {
-            return @abs(self.orientedVolume());
-        }
     };
 }
 
@@ -854,6 +836,24 @@ pub fn Pyramid(comptime N: u32, comptime T: type) type {
 
         pub fn clampBary(self: *const Self, p: Vec.Simd, bary: Vec4.Simd) Vec4.Simd {
             return clampBaryFromPoints(&self.points, p, bary);
+        }
+
+        pub fn getCenter(self: *const Self) Vec.Simd {
+            var avg = self.points[0];
+            inline for (self.points[1..4]) |p|
+                avg += p;
+            return avg / @as(Vec.Simd, @splat(4));
+        }
+
+        pub fn orientedVolume(self: *const Self) T {
+            const p01 = self.points[1] - self.points[0];
+            const p02 = self.points[2] - self.points[0];
+            const p03 = self.points[3] - self.points[0];
+            return Vec.dot(p01, Vec.cross(p02, p03)) / 6.0;
+        }
+
+        pub fn getVolume(self: *const Self) T {
+            return @abs(self.orientedVolume());
         }
     };
 }

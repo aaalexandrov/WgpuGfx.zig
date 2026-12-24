@@ -1,6 +1,7 @@
 const std = @import("std");
-
+const sdl = @import("sdl3");
 const wgpu = @import("wgpu");
+
 const handles = @import("../render/handles.zig");
 const wgfx = @import("../render/wgfx.zig");
 const pbr = @import("pbr.zig");
@@ -8,16 +9,19 @@ const pbr = @import("pbr.zig");
 const vm = @import("../math/vec_math.zig");
 const geom = @import("../math/geom.zig");
 const spatial = @import("../math/spatial.zig");
+const bodies = @import("../math/bodies.zig");
 
 const rc = @import("../util/rc_ptr.zig");
 
 pub const Vec3 = vm.Vec(3, f32);
 pub const Vec4 = vm.Vec(4, f32);
+pub const Quat = vm.Quat(f32);
 pub const Mat3 = vm.Mat(3, 3, f32);
 pub const Mat4 = vm.Mat(4, 4, f32);
 pub const Transform = geom.Transform(3, f32);
 pub const Box3 = geom.Box(3, f32);
 pub const Convex3 = geom.Convex(3, f32);
+pub const Body3 = bodies.Body(3, f32);
 
 pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
 pub const LightPtr = rc.SharedPtr(Light, Light);
@@ -155,6 +159,56 @@ pub const Camera = struct {
         try self.updateParams();
     }
 
+    fn pollTransformChange(timeDelta: f32) Transform {
+        const keys = sdl.SDL_GetKeyboardState(null);
+
+        var deltaPos = Vec3.splat(0);
+        if (keys[sdl.SDL_SCANCODE_A])
+            deltaPos[0] -= 1;
+        if (keys[sdl.SDL_SCANCODE_D])
+            deltaPos[0] += 1;
+        if (keys[sdl.SDL_SCANCODE_F])
+            deltaPos[1] -= 1;
+        if (keys[sdl.SDL_SCANCODE_R])
+            deltaPos[1] += 1;
+        if (keys[sdl.SDL_SCANCODE_W])
+            deltaPos[2] -= 1;
+        if (keys[sdl.SDL_SCANCODE_S])
+            deltaPos[2] += 1;
+        var speed: f32 = 5.0;
+        if (keys[sdl.SDL_SCANCODE_LSHIFT])
+            speed *= 4;
+        if (keys[sdl.SDL_SCANCODE_LCTRL])
+            speed /= 4;
+        deltaPos *= @splat(timeDelta * speed);
+
+        var deltaAngle = Vec3.splat(0);
+        if (keys[sdl.SDL_SCANCODE_T])
+            deltaAngle[0] -= 1;
+        if (keys[sdl.SDL_SCANCODE_G])
+            deltaAngle[0] += 1;
+        if (keys[sdl.SDL_SCANCODE_E])
+            deltaAngle[1] -= 1;
+        if (keys[sdl.SDL_SCANCODE_Q])
+            deltaAngle[1] += 1;
+        if (keys[sdl.SDL_SCANCODE_Z])
+            deltaAngle[2] -= 1;
+        if (keys[sdl.SDL_SCANCODE_C])
+            deltaAngle[2] += 1;
+        deltaAngle *= @splat(timeDelta * std.math.degreesToRadians(120));
+
+        var deltaRot = Quat.identity();
+        inline for (0..3) |d|
+            deltaRot = Quat.mul(deltaRot, Quat.axisAngle(Vec3.cardinal(@intCast(d), 1.0), deltaAngle[d]));
+
+        return .{ .position = deltaPos, .rotation = .{ .quat = deltaRot } };
+    }
+
+    pub fn update(self: *Self, deltaTime: f32) void {
+        const delta = pollTransformChange(deltaTime);
+        self.setTransform(&self.transform.compose(&delta)) catch unreachable;
+    }
+
     fn updateParams(self: *Self) !void {
         const viewProj = Mat4.mul(4, self.getProj(), self.getView());
         const camParams: pbr.Camera = .{
@@ -186,6 +240,11 @@ pub const Light = struct {
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
         self.params.deinit(alloc);
+    }
+
+    pub fn update(self: *Self, deltaTime: f32) void {
+        _ = self;
+        _ = deltaTime;
     }
 };
 
@@ -239,6 +298,8 @@ pub const Object = struct {
     material: MaterialPtr = .{},
     mesh: MeshPtr = .{},
     transform: Transform = .{},
+    scene: ?*Scene = null,
+    body: ?*Body3 = null,
     params: ParamsBuffer,
     bindGroup: handles.BindGroup,
 
@@ -257,27 +318,73 @@ pub const Object = struct {
             engine.scene.light.params.buffer.buffer,
             engine.scene.camera.params.buffer.buffer,
         }).?;
-        self.setTransform(trans);
+        try self.setTransform(trans);
         return self;
     }
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        if (self.body) |body|
+            alloc.destroy(body);
         wgpu.wgpuBindGroupRelease(self.bindGroup);
         self.material.clear(alloc);
         self.mesh.clear(alloc);
         self.params.deinit(alloc);
     }
 
-    pub fn setTransform(self: *Self, trans: *const Transform) void {
+    pub fn setScene(self: *Self, scene: ?*Scene, alloc: std.mem.Allocator) !void {
+        var selfPtr: ObjectPtr = .{};
+        defer selfPtr.clear(alloc);
+        selfPtr.assignPtr(self, alloc);
+
+        if (self.scene) |curScene|
+            curScene.removeObject(selfPtr);
+
+        if (scene) |newScene|
+            try newScene.addObject(selfPtr);
+
+        self.scene = scene;
+    }
+
+    pub fn setBody(self: *Self, density: f32, alloc: std.mem.Allocator) !void {
+        std.debug.assert(self.body == null);
+        self.body = try alloc.create(Body3);
+        self.body.?.* = Body3.init(self.mesh.data().?.bound.ref(), density);
+    }
+
+    pub fn setTransform(self: *Self, trans: *const Transform) !void {
+        var selfPtr: ObjectPtr = .{};
+
+        if (self.scene) |scene| {
+            selfPtr.assignPtr(self, scene.allocator());
+            scene.removeObject(selfPtr);
+        }
+
         self.transform = trans.*;
         const transformMat = self.transform.toMatrix();
         const transParams: pbr.Transform = .{
             .modelMatrix = Mat4.store(transformMat),
         };
         self.params.set(pbr.Transform, &transParams);
+
+        if (self.scene) |scene| {
+            try scene.addObject(selfPtr);
+            selfPtr.clear(scene.allocator());
+        }
     }
 
-    pub fn update(self: *Self) !void {
+    pub fn update(self: *Self, deltaTime: f32) void {
+        if (self.body) |body| {
+            body.update(deltaTime);
+            self.setTransform(&body.getTransform()) catch unreachable;
+
+            if (self.transform.position[2] < 0) {
+                self.scene.?.allocator().destroy(body);
+                self.body = null;
+            }
+        }
+    }
+
+    pub fn updateRendering(self: *Self) !void {
         self.material.data().?.params.update();
         self.params.update();
     }
@@ -321,18 +428,36 @@ pub const Scene = struct {
         self.tree.deinit();
     }
 
-    pub fn addObject(self: *Self, obj: ObjectPtr) !void {
+    fn addObject(self: *Self, obj: ObjectPtr) !void {
         try self.tree.addContent(obj.copy());
     }
 
-    pub fn removeObject(self: *Self, obj: ObjectPtr) void {
+    fn removeObject(self: *Self, obj: ObjectPtr) void {
         self.tree.removeContent(obj);
+        var objPtr = obj;
+        objPtr.clear(self.allocator());
     }
 
-    pub fn setObjectTransform(self: *Self, obj: ObjectPtr, trans: *const Transform) !void {
-        self.removeObject(obj);
-        obj.data().?.setTransform(trans);
-        try self.addObject(obj);
+    pub fn update(self: *Self, deltaTime: f32) void {
+        self.camera.update(deltaTime);
+        self.light.update(deltaTime);
+
+        const Updater = struct {
+            alloc: std.mem.Allocator,
+            objs: std.ArrayList(ObjectPtr) = .empty,
+            fn deinit(upd: *@This()) void {
+                upd.objs.deinit(upd.alloc);
+            }
+            fn updateObj(upd: *@This(), obj: ObjectPtr) void {
+                upd.objs.append(upd.alloc, obj) catch unreachable;
+            }
+        };
+        var updater: Updater = .{ .alloc = self.allocator(), };
+        defer updater.deinit();
+        self.tree.forAllContent(&updater, Updater.updateObj);
+        for (updater.objs.items) |obj| {
+            obj.data().?.update(deltaTime);
+        }
     }
 
     pub fn render(self: *Self, renderPass: handles.RenderPassEncoder) void {
@@ -348,7 +473,7 @@ pub const Scene = struct {
                 if (dist > 1e-4)
                     return;
 
-                obj.update() catch @panic("Error updating object!");
+                obj.updateRendering() catch @panic("Error updating object!");
 
                 const material = obj.material.data().?;
                 ctx.renderPass.wgpuRenderPassEncoderSetPipeline(material.shader.data().?.pipeline.render);

@@ -75,7 +75,7 @@ fn initSimpleScene(
     target: Vec3.Simd,
     worldUp: Vec3.Simd,
     aspect: f32,
-) !eng.ObjectPtr {
+) !void {
     const alloc = engine.allocator();
 
     var meshPtr: eng.MeshPtr = .{};
@@ -95,12 +95,16 @@ fn initSimpleScene(
     var cubeObject: eng.ObjectPtr = .{};
     defer cubeObject.clear(alloc);
     try cubeObject.allocate(alloc, try eng.Object.init(engine, "Cube", materialPtr, meshPtr, &.{}));
-    try engine.scene.addObject(cubeObject);
+
+    try cubeObject.data().?.setBody(1.0, engine.scene.allocator());
+    const cubeBody = cubeObject.data().?.body.?;
+    cubeBody.velocity = Vec3.load(.{10, 0, 25});
+    cubeBody.acceleration = Vec3.load(.{0, 0, -10});
+
+    try cubeObject.data().?.setScene(&engine.scene, engine.scene.allocator());
 
     try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
-
-    return cubeObject.copy();
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -156,14 +160,13 @@ pub fn main(init: std.process.Init) !void {
     defer engine.deinit();
 
     const startWidth, const startHeight = try getWindowSize(window);
-    var cubeObject = try initSimpleScene(
+    try initSimpleScene(
         &engine,
-        Vec3.load(.{ 2.5, 1.8, 3.0 }), // eye
+        Vec3.load(.{ 2.5, 1.8, 3.0 }) * @as(Vec3.Simd, @splat(20)), // eye
         Vec3.splat(0), // target: the cube at the origin
-        Vec3.cardinal(1, 1), // world up
+        Vec3.cardinal(2, 1), // world up
         @as(f32, @floatFromInt(startWidth)) / @as(f32, @floatFromInt(startHeight)),
     );
-    defer cubeObject.clear(engine.allocator());
 
     var linearRepeatSampler = wgfx.Sampler.create(&device, &wgpu.WGPUSamplerDescriptor{
         .label = handles.stringView("LinearRepeat"),
@@ -211,8 +214,7 @@ pub fn main(init: std.process.Init) !void {
                     const timeNow = std.Io.Timestamp.now(io, .awake);
                     const timeDelta = durationToSeconds(f64, timePrev.durationTo(timeNow));
 
-                    const camDelta = pollCameraChange(@floatCast(timeDelta));
-                    try engine.scene.camera.setTransform(&engine.scene.camera.transform.compose(&camDelta));
+                    engine.scene.update(@floatCast(timeDelta));
 
                     var msgBuf: [256]u8 = undefined;
                     const msg = std.fmt.bufPrint(&msgBuf, "{d:.2} fps", .{1.0 / timeDelta}) catch unreachable;
@@ -290,51 +292,6 @@ fn getWindowSize(window: *sdl.SDL_Window) !struct { u32, u32 } {
 
 fn durationToSeconds(comptime T: type, duration: std.Io.Duration) T {
     return @as(T, @floatFromInt(duration.toNanoseconds())) / @as(T, @floatFromInt(std.time.ns_per_s));
-}
-
-fn pollCameraChange(timeDelta: f32) eng.Transform {
-    const keys = sdl.SDL_GetKeyboardState(null);
-
-    var deltaPos = Vec3.splat(0);
-    if (keys[sdl.SDL_SCANCODE_A])
-        deltaPos[0] -= 1;
-    if (keys[sdl.SDL_SCANCODE_D])
-        deltaPos[0] += 1;
-    if (keys[sdl.SDL_SCANCODE_F])
-        deltaPos[1] -= 1;
-    if (keys[sdl.SDL_SCANCODE_R])
-        deltaPos[1] += 1;
-    if (keys[sdl.SDL_SCANCODE_W])
-        deltaPos[2] -= 1;
-    if (keys[sdl.SDL_SCANCODE_S])
-        deltaPos[2] += 1;
-    var speed: f32 = 5.0;
-    if (keys[sdl.SDL_SCANCODE_LSHIFT])
-        speed *= 4;
-    if (keys[sdl.SDL_SCANCODE_LCTRL])
-        speed /= 4;
-    deltaPos *= @splat(timeDelta * speed);
-
-    var deltaAngle = Vec3.splat(0);
-    if (keys[sdl.SDL_SCANCODE_T])
-        deltaAngle[0] -= 1;
-    if (keys[sdl.SDL_SCANCODE_G])
-        deltaAngle[0] += 1;
-    if (keys[sdl.SDL_SCANCODE_E])
-        deltaAngle[1] -= 1;
-    if (keys[sdl.SDL_SCANCODE_Q])
-        deltaAngle[1] += 1;
-    if (keys[sdl.SDL_SCANCODE_Z])
-        deltaAngle[2] -= 1;
-    if (keys[sdl.SDL_SCANCODE_C])
-        deltaAngle[2] += 1;
-    deltaAngle *= @splat(timeDelta * std.math.degreesToRadians(120));
-
-    var deltaRot = Quat.identity();
-    inline for (0..3) |d|
-        deltaRot = Quat.mul(deltaRot, Quat.axisAngle(Vec3.cardinal(@intCast(d), 1.0), deltaAngle[d]));
-
-    return .{ .position = deltaPos, .rotation = .{ .quat = deltaRot } };
 }
 
 /// Converts the return value of an SDL function to an error union.
