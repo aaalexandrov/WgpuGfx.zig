@@ -92,15 +92,16 @@ fn initSimpleScene(
         .ao = 1.0,
     }));
 
-    var cubeObject: eng.ObjectPtr = .{};
-    defer cubeObject.clear(alloc);
-    try cubeObject.allocate(alloc, try eng.Object.init(engine, "Cube", materialPtr, meshPtr, &.{}));
+    var cubeObject = try alloc.create(eng.Object);
+    cubeObject.* = try eng.Object.init(engine, "Cube", materialPtr, meshPtr, &.{});
 
-    try cubeObject.data().?.setBody(1.0, engine.scene.allocator());
-    const cubeBody = cubeObject.data().?.body.?;
+    try cubeObject.addBody(1.0, engine.scene.allocator());
+    const cubeBody = cubeObject.body.?;
     cubeBody.velocity = Vec3.load(.{10, 0, 25});
 
-    try cubeObject.data().?.setScene(&engine.scene, engine.scene.allocator());
+    try cubeObject.setScene(&engine.scene);
+
+    try engine.scene.bodyWorld.addForce(try eng.bodies.ForceApplication.create(eng.bodies.ConstantAcceleration, .{.acceleration = Vec3.load(.{0, 0, -10})}, engine.scene.allocator()));
 
     try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));

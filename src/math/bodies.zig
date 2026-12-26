@@ -9,9 +9,9 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
         pub const Transform = geom.Transform(N, T);
         pub const Box = geom.Box(N, T);
         pub const GeomRef = geom.GeomRef(N, T);
-        pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
 
         pub const Body = struct {
+            treeNodeIndex: u32 = 0,
             shape: GeomRef,
             transform: Transform = .{},
 
@@ -44,6 +44,10 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                 return self.mass * self.transform.scale;
             }
 
+            pub fn isMovable(self: *const Self) bool {
+                return std.math.isFinite(self.mass);
+            }
+
             pub fn update(self: *Self, deltaTime: T) void {
                 const deltaTimeVec: Vec.Simd = @splat(deltaTime);
                 self.transform.position += self.velocity * deltaTimeVec + self.acceleration * deltaTimeVec * deltaTimeVec * @as(Vec.Simd, @splat(0.5));
@@ -63,6 +67,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             pub const Body_ = Body(N, T);
             pub const VTable = struct {
                 deinit: *const fn (self: *Self, alloc: std.mem.Allocator) void,
+                desroyMem: *const fn (self: *Self, alloc: std.mem.Allocator) void,
                 apply: *const fn (self: *const Self, body: *Body) void,
             };
             pub const Self = @This();
@@ -71,8 +76,29 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                 self.vtable.deinit(self, alloc);
             }
 
+            pub fn create(comptime A: type, application: A, alloc: std.mem.Allocator) !*Self {
+                const ptr = try alloc.create(A);
+                ptr.* = application;
+                return &ptr.application;
+            }
+
+            fn destroyMemFunction(comptime A: type) fn (self: *Self, alloc: std.mem.Allocator) void {
+                return struct {
+                    fn destroyMem(self: *Self, alloc: std.mem.Allocator) void {
+                        const application: *A = @alignCast(@fieldParentPtr("application", self));
+                        alloc.destroy(application);
+                    }
+                }.destroyMem;
+            }
+
+            pub fn destroy(self: *Self, alloc: std.mem.Allocator) void {
+                self.vtable.deinit(self, alloc);
+                self.vtable.desroyMem(self, alloc);
+            }
+
             pub fn apply(self: *const Self, body: *Body) void {
-                self.vtable.apply(self, body);
+                if (body.isMovable())
+                    self.vtable.apply(self, body);
             }
         };
 
@@ -82,16 +108,17 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
             pub const VTable: ForceApplication.VTable = .{
                 .deinit = deinit,
+                .desroyMem = ForceApplication.destroyMemFunction(Self),
                 .apply = apply,
             };
             pub const Self = @This();
 
-            fn deinit(force: *ForceApplication, alloc: std.mem.Allocator) void {
+            pub fn deinit(force: *ForceApplication, alloc: std.mem.Allocator) void {
                 _ = force;
                 _ = alloc;
             }
 
-            fn apply(force: *const ForceApplication, body: *Body) void {
+            pub fn apply(force: *const ForceApplication, body: *Body) void {
                 const self: *const Self = @alignCast(@fieldParentPtr("application", force));
                 body.acceleration += self.acceleration;
             }
@@ -99,8 +126,69 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
         pub const World = struct {
             tree: Tree,
+            globalForces: std.AutoArrayHashMapUnmanaged(*ForceApplication, void),
 
+            pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
             pub const Self = @This();
+
+            pub fn init(box: *const Box, maxLevels: u6, alloc: std.mem.Allocator) World {
+                return .{
+                  .tree = Tree.init(box, maxLevels, alloc),
+                  .globalForces = .empty,
+                };
+            }
+
+            pub fn deinit(self: *Self) void {
+                const alloc = self.allocator();
+                for (self.globalForces.keys()) |force|
+                    force.destroy(alloc);
+                self.globalForces.deinit(alloc);
+                self.tree.deinit();
+            }
+
+            pub fn addForce(self: *Self, force: *ForceApplication) !void {
+                try self.globalForces.put(self.allocator(), force, {});
+            }
+
+            pub fn removeForce(self: *Self, force: *ForceApplication) void {
+                self.globalForces.swapRemove(force);
+            }
+
+            pub fn addBody(self: *Self, body: *Body) !void {
+                std.debug.assert(body.treeNodeIndex == 0);
+                body.treeNodeIndex = try self.tree.addContent(body, null);
+            }
+
+            pub fn removeBody(self: *Self, body: *Body) void {
+                std.debug.assert(body.treeNodeIndex != 0);
+                self.tree.removeContent(body, body.treeNodeIndex);
+                body.treeNodeIndex = 0;
+            }
+
+            pub fn updateBodyTransform(self: *Self, body: *Body) !void {
+                std.debug.assert(body.treeNodeIndex != 0);
+                body.treeNodeIndex = try self.tree.updateContent(body, body.treeNodeIndex);
+            }
+
+            pub fn update(self: *Self, deltaTime: f32) void {
+                const BodyUpdater = struct {
+                    world: *Self,
+                    deltaTime: f32,
+                    fn updateBody(upd: *const @This(), body: *Body) void {
+                        for (upd.world.globalForces.keys()) |force| {
+                            force.apply(body);
+                        }
+                        body.update(upd.deltaTime);
+                        upd.world.updateBodyTransform(body) catch unreachable;
+                    }
+                };
+                const updater: BodyUpdater = .{.world = self, .deltaTime = deltaTime};
+                self.tree.forAllContent(&updater, BodyUpdater.updateBody);
+            }
+
+            pub fn allocator(self: *const Self) std.mem.Allocator {
+                return self.tree.alloc;
+            }
         };
     };
 }

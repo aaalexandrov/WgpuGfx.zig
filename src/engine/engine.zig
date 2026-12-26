@@ -9,7 +9,7 @@ const pbr = @import("pbr.zig");
 const vm = @import("../math/vec_math.zig");
 const geom = @import("../math/geom.zig");
 const spatial = @import("../math/spatial.zig");
-const bodies = @import("../math/bodies.zig").Bodies(3, f32);
+pub const bodies = @import("../math/bodies.zig").Bodies(3, f32);
 
 const rc = @import("../util/rc_ptr.zig");
 
@@ -26,7 +26,6 @@ pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
 pub const LightPtr = rc.SharedPtr(Light, Light);
 pub const MaterialPtr = rc.SharedPtr(Material, Material);
 pub const MeshPtr = rc.SharedPtr(Mesh, Mesh);
-pub const ObjectPtr = rc.SharedPtr(Object, Object);
 
 pub const Engine = struct {
     device: *wgfx.Device,
@@ -294,6 +293,7 @@ pub const Mesh = struct {
 };
 
 pub const Object = struct {
+    treeNodeIndex: u32 = 0,
     material: MaterialPtr = .{},
     mesh: MeshPtr = .{},
     transform: Transform = .{},
@@ -330,34 +330,40 @@ pub const Object = struct {
         self.params.deinit(alloc);
     }
 
-    pub fn setScene(self: *Self, scene: ?*Scene, alloc: std.mem.Allocator) !void {
-        var selfPtr: ObjectPtr = .{};
-        defer selfPtr.clear(alloc);
-        selfPtr.assignPtr(self, alloc);
+    pub fn setScene(self: *Self, scene: ?*Scene) !void {
+        if (self.scene) |curScene| {
+            if (self.body) |body|
+                curScene.bodyWorld.removeBody(body);
+            curScene.tree.removeContent(self, null);
+        }
 
-        if (self.scene) |curScene|
-            curScene.removeObject(selfPtr);
-
-        if (scene) |newScene|
-            try newScene.addObject(selfPtr);
+        if (scene) |newScene| {
+            if (self.body) |body|
+                try newScene.bodyWorld.addBody(body);
+            self.treeNodeIndex = try newScene.tree.addContent(self, null);
+        } else
+            self.treeNodeIndex = 0;
 
         self.scene = scene;
     }
 
-    pub fn setBody(self: *Self, density: f32, alloc: std.mem.Allocator) !void {
+    pub fn addBody(self: *Self, density: f32, alloc: std.mem.Allocator) !void {
         std.debug.assert(self.body == null);
         self.body = try alloc.create(bodies.Body);
         self.body.?.* = bodies.Body.init(self.mesh.data().?.bound.ref(), density);
+        if (self.scene) |scene|
+            try scene.bodyWorld.addBody(self.body.?);
+    }
+
+    pub fn removeBody(self: *Self, alloc: std.mem.Allocator) void {
+        const body = self.body.?;
+        if (self.scene) |scene|
+            scene.bodyWorld.removeBody(body);
+        alloc.destroy(body);
+        self.body = null;
     }
 
     pub fn setTransform(self: *Self, trans: *const Transform) !void {
-        var selfPtr: ObjectPtr = .{};
-
-        if (self.scene) |scene| {
-            selfPtr.assignPtr(self, scene.allocator());
-            scene.removeObject(selfPtr);
-        }
-
         self.transform = trans.*;
         const transformMat = self.transform.toMatrix();
         const transParams: pbr.Transform = .{
@@ -366,22 +372,16 @@ pub const Object = struct {
         self.params.set(pbr.Transform, &transParams);
 
         if (self.scene) |scene| {
-            try scene.addObject(selfPtr);
-            selfPtr.clear(scene.allocator());
+            self.treeNodeIndex = try scene.tree.updateContent(self, self.treeNodeIndex);
         }
     }
 
     pub fn update(self: *Self, deltaTime: f32) void {
+        _ = deltaTime;
         if (self.body) |body| {
-            const scene = self.scene.?;
-            scene.gravity.application.apply(body);
-            body.update(deltaTime);
             self.setTransform(&body.getTransform()) catch unreachable;
-
-            if (self.transform.position[2] < 0) {
-                self.scene.?.allocator().destroy(body);
-                self.body = null;
-            }
+            if (self.transform.position[2] < 0)
+                self.removeBody(self.scene.?.allocator());
         }
     }
 
@@ -390,8 +390,7 @@ pub const Object = struct {
         self.params.update();
     }
 
-    fn objectPtrToBox(objPtr: ObjectPtr) Box3 {
-        const self = objPtr.data().?;
+    fn getBox(self: *Self) Box3 {
         return self.mesh.data().?.bound.ref().getBoxWhenTransformed(&self.transform);
     }
 };
@@ -400,58 +399,53 @@ pub const Scene = struct {
     tree: SpatialTree,
     light: Light,
     camera: Camera,
-    gravity: bodies.ConstantAcceleration,
+    bodyWorld: bodies.World,
 
     const Self = @This();
-    const SpatialTree = spatial.GeomTree(3, f32, ObjectPtr, Object.objectPtrToBox);
+    const SpatialTree = spatial.GeomTree(3, f32, *Object, Object.getBox);
 
     pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
+        const alloc = engine.allocator();
         return .{
-            .tree = SpatialTree.init(box, maxLevels, engine.allocator()),
+            .tree = SpatialTree.init(box, maxLevels, alloc),
             .light = try Light.init(engine, "sun", &.{
                 .lightDirection = Vec3.normalize(Vec3.load(.{ 1.0, 2.0, 3.0 })),
                 .lightColor = .{ 0.8, 0.8, 0.8 },
                 .ambientColor = .{ 0.15, 0.15, 0.15 },
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
-            .gravity = .{.acceleration = Vec3.load(.{0, 0, -10})},
+            .bodyWorld = bodies.World.init(box, maxLevels, alloc),
         };
     }
 
-    fn clearObjPtr(self: *Self, obj: ObjectPtr) void {
-        var o = obj;
-        o.clear(self.allocator());
+    fn destroyObj(self: *Self, obj: *Object) void {
+        const alloc = self.allocator();
+        obj.deinit(alloc);
+        alloc.destroy(obj);
     }
 
     pub fn deinit(self: *Self) void {
         const alloc = self.allocator();
         self.light.deinit(alloc);
         self.camera.deinit(alloc);
-        self.tree.forAllContent(self, clearObjPtr);
+        self.tree.forAllContent(self, destroyObj);
+        self.bodyWorld.deinit();
         self.tree.deinit();
     }
 
-    fn addObject(self: *Self, obj: ObjectPtr) !void {
-        try self.tree.addContent(obj.copy());
-    }
-
-    fn removeObject(self: *Self, obj: ObjectPtr) void {
-        self.tree.removeContent(obj);
-        var objPtr = obj;
-        objPtr.clear(self.allocator());
-    }
-
     pub fn update(self: *Self, deltaTime: f32) void {
+        self.bodyWorld.update(deltaTime);
+
         self.camera.update(deltaTime);
         self.light.update(deltaTime);
 
         const Updater = struct {
             alloc: std.mem.Allocator,
-            objs: std.ArrayList(ObjectPtr) = .empty,
+            objs: std.ArrayList(*Object) = .empty,
             fn deinit(upd: *@This()) void {
                 upd.objs.deinit(upd.alloc);
             }
-            fn updateObj(upd: *@This(), obj: ObjectPtr) void {
+            fn updateObj(upd: *@This(), obj: *Object) void {
                 upd.objs.append(upd.alloc, obj) catch unreachable;
             }
         };
@@ -459,7 +453,7 @@ pub const Scene = struct {
         defer updater.deinit();
         self.tree.forAllContent(&updater, Updater.updateObj);
         for (updater.objs.items) |obj| {
-            obj.data().?.update(deltaTime);
+            obj.update(deltaTime);
         }
     }
 
@@ -468,8 +462,7 @@ pub const Scene = struct {
             scene: *Scene,
             renderPass: handles.RenderPassEncoder,
 
-            fn renderObj(ctx: *const @This(), objPtr: ObjectPtr) void {
-                const obj = objPtr.data().?;
+            fn renderObj(ctx: *const @This(), obj: *Object) void {
                 const dist = switch (obj.mesh.data().?.bound) {
                     inline else => |*geo| geom.GJK(3, f32).distance(Convex3, &ctx.scene.camera.frustum, @TypeOf(geo.*), geo, &obj.transform),
                 };

@@ -216,20 +216,28 @@ pub fn GeomTree(comptime N: u32, comptime T: type, comptime ContentType: type, c
             return null;
         }
 
-        pub fn addContent(self: *Self, content: ContentType) !void {
-            const geomBox = toBox(content);
-            const nodeInd = self.spatial.nodeIndex(&geomBox);
+        pub fn addContent(self: *Self, content: ContentType, nodeIndex: ?u32) !u32 {
+            const nodeInd = nodeIndex orelse self.spatial.nodeIndex(&toBox(content));
             const node = try self.spatial.getOrAddNode(nodeInd, &ContentArr.empty, self.alloc);
             std.debug.assert(findContent(node, content) == null);
             try node.data.append(self.alloc, content);
+            return nodeInd;
         }
 
-        pub fn removeContent(self: *Self, content: ContentType) void {
-            const geomBox = toBox(content);
-            const nodeInd = self.spatial.nodeIndex(&geomBox);
+        pub fn removeContent(self: *Self, content: ContentType, nodeIndex: ?u32) void {
+            const nodeInd = nodeIndex orelse self.spatial.nodeIndex(&toBox(content));
             const node = self.spatial.getNode(nodeInd) orelse return;
             const contentIdx = findContent(node, content) orelse return;
             _ = node.data.swapRemove(contentIdx);
+        }
+
+        pub fn updateContent(self: *Self, content: ContentType, nodeIndex: u32) !u32 {
+            const newNodeInd = self.spatial.nodeIndex(&toBox(content));
+            if (newNodeInd != nodeIndex) {
+                self.removeContent(content, nodeIndex);
+                _ = try self.addContent(content, newNodeInd);
+            }
+            return newNodeInd;
         }
 
         pub fn forAllContent(self: *const Self, context: anytype, comptime callback: fn (ctx: @TypeOf(context), content: Content) void) void {
