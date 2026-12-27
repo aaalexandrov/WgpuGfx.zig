@@ -383,6 +383,8 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
 
         pub const Vec = vm.Vec(N, T);
         pub const BBox = Box(N, T);
+        pub const OBox = OrientedBox(N, T);
+        pub const Sphere_ = Sphere(N, T);
         pub const Transform_ = Transform(N, T);
         pub const Self = @This();
 
@@ -464,6 +466,75 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
                 }
             }
             return try init(&corners, &triInds, alloc);
+        }
+
+        pub fn initFromOBox(obox: *const OBox, alloc: std.mem.Allocator) !Self {
+            const box: BBox = .{ .min = -obox.halfExtent, .max = obox.halfExtent };
+            const self = try initFromBox(&box, alloc);
+            const transform: Transform_ = .{ .position = obox.center, .rotation = obox.rotation, };
+            for (self.vertices) |*v|
+                v.* = transform.transformPoint(v.*);
+            return self;
+        }
+
+        pub fn initFromSphere(sphere: *const Sphere_, segments: u32, alloc: std.mem.Allocator) !Self {
+            comptime if (N != 3) unreachable;
+            std.debug.assert(segments >= 4);
+            var self: Self = .{
+                .vertices = try alloc.alloc(Vec.Simd, segments * (segments / 2 - 2) + 2),
+                .triIndices = try alloc.alloc(u32, segments * ((segments / 2 - 2) * 2 + 1) * 3),
+            };
+
+            const deltaAng = 2 * std.math.pi / @as(T, @floatFromInt(segments));
+            const topIndex: u32 = @intCast(self.vertices.len - 2);
+            const bottomIndex: u32 = @intCast(self.vertices.len - 1);
+            const radius = Vec.cardinal(2, sphere.radius);
+            self.vertices[topIndex] = sphere.center + radius;
+            self.vertices[bottomIndex] = sphere.center - radius;
+            var tri: usize = 0;
+            for (0..segments) |h| {
+                const hAng = @as(T, @floatFromInt(h)) * deltaAng;
+                const hcos = @cos(hAng);
+                const hsin = @sin(hAng);
+                for (1..segments / 2 - 1) |v| {
+                    const vAng = @as(T, @floatFromInt(v)) * deltaAng;
+                    const vcos = @cos(vAng);
+                    const vsin = @sin(vAng);
+                    const dir = Vec.load(.{hcos * vsin, hsin * vsin, vcos}) * Vec.splat(sphere.radius);
+                    const h0v0Index: u32 = @intCast(h * (segments / 2 - 2) + v - 1);
+                    self.vertices[h0v0Index] = sphere.center + dir;
+
+                    const nextH = if (h < segments - 1) h + 1 else 0;
+                    const h1v0Index: u32 = @intCast(nextH * (segments / 2 - 2) + v - 1);
+                    if (v == 1) {
+                        self.triIndices[tri + 0] = topIndex;
+                        self.triIndices[tri + 1] = h1v0Index;
+                        self.triIndices[tri + 2] = h0v0Index;
+                        tri += 3;
+                    }
+                    if (v < segments / 2 - 1) {
+                        const nextV = if (v < segments / 2 - 1) v + 1 else 0;
+                        const h0v1Index: u32 = @intCast(h * (segments / 2 - 2) + nextV - 1);
+                        const h1v1Index: u32 = @intCast(nextH * (segments / 2 - 2) + nextV - 1);
+                        self.triIndices[tri + 0] = h0v0Index;
+                        self.triIndices[tri + 1] = h1v0Index;
+                        self.triIndices[tri + 2] = h0v1Index;
+
+                        self.triIndices[tri + 3] = h1v0Index;
+                        self.triIndices[tri + 4] = h1v1Index;
+                        self.triIndices[tri + 5] = h0v1Index;
+                        tri += 6;
+                    } else {
+                        self.triIndices[tri + 0] = h0v0Index;
+                        self.triIndices[tri + 1] = h1v0Index;
+                        self.triIndices[tri + 2] = bottomIndex;
+                        tri += 3;
+                    }
+                }
+            }
+            std.debug.assert(tri == self.triIndices.len);
+            try self.buildIncidence(alloc);
+            return self;
         }
 
         pub fn isEmpty(self: *const Self) bool {
@@ -1088,6 +1159,15 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
                 .obox => |ob| transform.transformOBox(ob).getBox(),
                 .sphere => |s| transform.transformSphere(s).getBox(),
                 .convex => |c| c.getBoxWhenTransformed(transform),
+            };
+        }
+
+        pub fn toConvex(self: Self, alloc: std.mem.Allocator) !Convex_ {
+            return switch (self) {
+                .box => |b| try Convex_.initFromBox(b, alloc),
+                .obox => |ob| try Convex_.initFromOBox(ob, alloc),
+                .sphere => |s| try Convex_.initFromSphere(s, 16, alloc),
+                .convex => |c| try c.copy(alloc),
             };
         }
 

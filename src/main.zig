@@ -92,13 +92,21 @@ fn initSimpleScene(
         .ao = 1.0,
     }));
 
-    const cubeRenderCmp = try eng.ObjectComponentRef.create(try eng.RenderComponent.init(engine, "Cube", materialPtr, meshPtr), engine.allocator());
+//     const obox: eng.OBox3 = .{ .center = Vec3.load(.{1, 2, 3}), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, .halfExtent = Vec3.load(.{2, 3, 4}) };
+//     var obConvex = try eng.Convex3.initFromOBox(&obox, alloc);
+//     obConvex.deinit(alloc);
+//
+//     const sphere: eng.Sphere3 = .{ .center = Vec3.load(.{3, 4, 5}), .radius = 0.7 };
+//     var sphereConvex = try eng.Convex3.initFromSphere(&sphere, 16, alloc);
+//     sphereConvex.deinit(alloc);
+
+    const cubeRenderCmp = try eng.ObjectComponentRef.create(try eng.RenderComponent.init(engine, "Cube", materialPtr, meshPtr), alloc);
 
     var cubeObject = try alloc.create(eng.Object);
     try eng.Object.init(cubeObject, &engine.scene, "Cube", cubeRenderCmp.render.mesh.data().?.bound.ref(), &.{});
     try cubeRenderCmp.addToParent(cubeObject);
 
-    const cubeBodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(cubeObject.bound.ref(), 1.0)}, engine.allocator());
+    const cubeBodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(cubeObject.bound.ref(), 1.0)}, alloc);
     cubeBodyCmp.body.body.velocity = Vec3.load(.{10, 0, 25});
     try cubeBodyCmp.addToParent(cubeObject);
 
