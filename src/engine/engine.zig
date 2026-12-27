@@ -1,6 +1,7 @@
 const std = @import("std");
 const sdl = @import("sdl3");
 const wgpu = @import("wgpu");
+const utl = @import("../util/util.zig");
 
 const handles = @import("../render/handles.zig");
 const wgfx = @import("../render/wgfx.zig");
@@ -21,6 +22,8 @@ pub const Mat4 = vm.Mat(4, 4, f32);
 pub const Transform = geom.Transform(3, f32);
 pub const Box3 = geom.Box(3, f32);
 pub const Convex3 = geom.Convex(3, f32);
+pub const Geom3 = geom.Geom(3, f32);
+pub const GeomRef3 = geom.GeomRef(3, f32);
 
 pub const ShaderPtr = rc.SharedPtr(wgfx.Shader, rc.DeinitCallContext);
 pub const LightPtr = rc.SharedPtr(Light, Light);
@@ -269,7 +272,7 @@ pub const Mesh = struct {
     vertices: wgfx.Buffer,
     indices: wgfx.Buffer,
     numIndices: u32,
-    bound: geom.Geom(3, f32),
+    bound: Geom3,
 
     const Self = @This();
 
@@ -292,19 +295,77 @@ pub const Mesh = struct {
     }
 };
 
-pub const Object = struct {
-    treeNodeIndex: u32 = 0,
+pub const ObjectComponentRef = union(enum) {
+    render: *RenderComponent,
+    body: *BodyComponent,
+
+    pub const Self = @This();
+
+    pub fn init(componentPtr: anytype) Self {
+        return switch (@TypeOf(componentPtr)) {
+            *RenderComponent => .{.render = componentPtr},
+            *BodyComponent => .{.body = componentPtr},
+            else => unreachable,
+        };
+    }
+
+    pub fn deinit(self: Self, alloc: std.mem.Allocator) void {
+        switch (self) {
+            inline else => |component| component.deinit(alloc),
+        }
+    }
+
+    pub fn create(componentInit: anytype, alloc: std.mem.Allocator) !Self {
+        const component = try alloc.create(@TypeOf(componentInit));
+        component.* = componentInit;
+        return init(component);
+    }
+
+    pub fn destroy(self: Self, alloc: std.mem.Allocator) void {
+        self.deinit(alloc);
+        switch (self) {
+            inline else => |component| alloc.destroy(component),
+        }
+    }
+
+    pub fn addToParent(self: Self, parent: *Object) !void {
+        std.debug.assert(utl.findWithEql(Self, parent.components.items, self) == null);
+        try parent.components.append(parent.scene.allocator(), self);
+        switch (self) {
+            inline else => |component| try component.addToParent(parent),
+        }
+    }
+
+    pub fn removeFromParent(self: Self, parent: *Object) !void {
+        switch (self) {
+            inline else => |component| try component.removeFromParent(parent),
+        }
+        const pos = utl.findWithEql(Self, parent.components.items, self) orelse unreachable;
+        parent.components.orderedRemove(pos);
+    }
+
+    pub fn updateTransform(self: Self, parent: *Object) void {
+        switch (self) {
+            inline else => |component| component.updateTransform(parent),
+        }
+    }
+
+    pub fn update(self: Self, parent: *Object, deltaTime: f32) !void {
+        switch (self) {
+            inline else => |component| try component.update(parent, deltaTime),
+        }
+    }
+};
+
+pub const RenderComponent = struct {
     material: MaterialPtr = .{},
     mesh: MeshPtr = .{},
-    transform: Transform = .{},
-    scene: ?*Scene = null,
-    body: ?*bodies.Body = null,
     params: ParamsBuffer,
     bindGroup: handles.BindGroup,
 
-    const Self = @This();
+    pub const Self = @This();
 
-    pub fn init(engine: *const Engine, name: []const u8, material: MaterialPtr, mesh: MeshPtr, trans: *const Transform) !Object {
+    pub fn init(engine: *const Engine, name: []const u8, material: MaterialPtr, mesh: MeshPtr) !Self {
         var self: Self = .{
             .material = material.copy(),
             .mesh = mesh.copy(),
@@ -317,81 +378,135 @@ pub const Object = struct {
             engine.scene.light.params.buffer.buffer,
             engine.scene.camera.params.buffer.buffer,
         }).?;
-        try self.setTransform(trans);
         return self;
     }
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
-        if (self.body) |body|
-            alloc.destroy(body);
         wgpu.wgpuBindGroupRelease(self.bindGroup);
         self.material.clear(alloc);
         self.mesh.clear(alloc);
         self.params.deinit(alloc);
     }
 
-    pub fn setScene(self: *Self, scene: ?*Scene) !void {
-        if (self.scene) |curScene| {
-            if (self.body) |body|
-                curScene.bodyWorld.removeBody(body);
-            curScene.tree.removeContent(self, null);
-        }
-
-        if (scene) |newScene| {
-            if (self.body) |body|
-                try newScene.bodyWorld.addBody(body);
-            self.treeNodeIndex = try newScene.tree.addContent(self, null);
-        } else
-            self.treeNodeIndex = 0;
-
-        self.scene = scene;
+    pub fn addToParent(self: *Self, parent: *Object) !void {
+        self.updateTransform(parent);
     }
 
-    pub fn addBody(self: *Self, density: f32, alloc: std.mem.Allocator) !void {
-        std.debug.assert(self.body == null);
-        self.body = try alloc.create(bodies.Body);
-        self.body.?.* = bodies.Body.init(self.mesh.data().?.bound.ref(), density);
-        if (self.scene) |scene|
-            try scene.bodyWorld.addBody(self.body.?);
+    pub fn removeFromParent(self: *Self, parent: *Object) !void {
+        _ = self;
+        _ = parent;
     }
 
-    pub fn removeBody(self: *Self, alloc: std.mem.Allocator) void {
-        const body = self.body.?;
-        if (self.scene) |scene|
-            scene.bodyWorld.removeBody(body);
-        alloc.destroy(body);
-        self.body = null;
-    }
-
-    pub fn setTransform(self: *Self, trans: *const Transform) !void {
-        self.transform = trans.*;
-        const transformMat = self.transform.toMatrix();
+    pub fn updateTransform(self: *Self, parent: *Object) void {
+        const transformMat = parent.transform.toMatrix();
         const transParams: pbr.Transform = .{
             .modelMatrix = Mat4.store(transformMat),
         };
         self.params.set(pbr.Transform, &transParams);
-
-        if (self.scene) |scene| {
-            self.treeNodeIndex = try scene.tree.updateContent(self, self.treeNodeIndex);
-        }
     }
 
-    pub fn update(self: *Self, deltaTime: f32) void {
-        _ = deltaTime;
-        if (self.body) |body| {
-            self.setTransform(&body.getTransform()) catch unreachable;
-            if (self.transform.position[2] < 0)
-                self.removeBody(self.scene.?.allocator());
-        }
-    }
+    pub fn render(self: *Self, parent: *Object, renderPass: handles.RenderPassEncoder) !void {
+        _ = parent;
 
-    pub fn updateRendering(self: *Self) !void {
         self.material.data().?.params.update();
         self.params.update();
+
+        const material = self.material.data().?;
+        renderPass.wgpuRenderPassEncoderSetPipeline(material.shader.data().?.pipeline.render);
+        const mesh = self.mesh.data().?;
+        renderPass.wgpuRenderPassEncoderSetVertexBuffer(0, mesh.vertices.buffer, 0, mesh.vertices.buffer.wgpuBufferGetSize());
+        renderPass.wgpuRenderPassEncoderSetIndexBuffer(mesh.indices.buffer, wgpu.WGPUIndexFormat_Uint32, 0, mesh.indices.buffer.wgpuBufferGetSize());
+        renderPass.wgpuRenderPassEncoderSetBindGroup(0, self.bindGroup, 0, null);
+        renderPass.wgpuRenderPassEncoderDrawIndexed(mesh.numIndices, 1, 0, 0, 0);
     }
 
-    fn getBox(self: *Self) Box3 {
-        return self.mesh.data().?.bound.ref().getBoxWhenTransformed(&self.transform);
+    pub fn update(self: *Self, parent: *Object, deltaTime: f32) !void {
+        _ = self;
+        _ = parent;
+        _ = deltaTime;
+    }
+};
+
+pub const BodyComponent = struct {
+    body: bodies.Body,
+
+    pub const Self = @This();
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        self.body.deinit(alloc);
+    }
+
+    pub fn addToParent(self: *Self, parent: *Object) !void {
+        self.body.setTransform(&parent.transform);
+        try parent.scene.bodyWorld.addBody(&self.body);
+    }
+
+    pub fn removeFromParent(self: *Self, parent: *Object) !void {
+        parent.scene.bodyWorld.removeBody(&self.body);
+    }
+
+    pub fn updateTransform(self: *Self, parent: *Object) void {
+        _ = self;
+        _ = parent;
+    }
+
+    pub fn update(self: *Self, parent: *Object, deltaTime: f32) !void {
+        _ = deltaTime;
+
+        try parent.setTransform(&self.body.getTransform());
+
+        // Temporary
+        if (self.body.transform.position[2] < 0) {
+            self.body.mass = std.math.inf(f32);
+            self.body.velocity = @splat(0);
+            self.body.acceleration = @splat(0);
+        }
+    }
+};
+
+pub const Object = struct {
+    name: []const u8 = "",
+    treeNodeIndex: u32 = 0,
+    transform: Transform = .{},
+    bound: Geom3,
+    scene: *Scene,
+    components: std.ArrayList(ObjectComponentRef) = .empty,
+
+    const Self = @This();
+
+    pub fn init(self: *Self, scene: *Scene, name: []const u8, bound: GeomRef3, transform: *const Transform) !void {
+        const alloc = scene.allocator();
+        self.* = .{
+            .scene = scene,
+            .name = try alloc.dupe(u8, name),
+            .bound = try bound.copy(alloc),
+        };
+        try self.setTransform(transform);
+    }
+
+    pub fn deinit(self: *Self) void {
+        const alloc = self.scene.allocator();
+        for (self.components.items) |cmp|
+            cmp.destroy(alloc);
+        self.components.deinit(alloc);
+        self.bound.deinit(alloc);
+        alloc.free(self.name);
+    }
+
+    pub fn setTransform(self: *Self, trans: *const Transform) !void {
+        self.transform = trans.*;
+        self.treeNodeIndex = try self.scene.tree.updateContent(self, self.treeNodeIndex);
+        for (self.components.items) |cmp|
+            cmp.updateTransform(self);
+    }
+
+    pub fn update(self: *Self, deltaTime: f32) !void {
+        for (self.components.items) |cmp|
+            try cmp.update(self, deltaTime);
+    }
+
+    pub fn getBox(self: *Self) Box3 {
+        return self.bound.ref().getBoxWhenTransformed(&self.transform);
     }
 };
 
@@ -400,13 +515,14 @@ pub const Scene = struct {
     light: Light,
     camera: Camera,
     bodyWorld: bodies.World,
+    gravity: bodies.ForceRef,
 
     const Self = @This();
     const SpatialTree = spatial.GeomTree(3, f32, *Object, Object.getBox);
 
     pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
         const alloc = engine.allocator();
-        return .{
+        var self: Self = .{
             .tree = SpatialTree.init(box, maxLevels, alloc),
             .light = try Light.init(engine, "sun", &.{
                 .lightDirection = Vec3.normalize(Vec3.load(.{ 1.0, 2.0, 3.0 })),
@@ -415,12 +531,15 @@ pub const Scene = struct {
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
             .bodyWorld = bodies.World.init(box, maxLevels, alloc),
+            .gravity = try bodies.ForceRef.create(bodies.ConstantAcceleration{ .acceleration = Vec3.load(.{0, 0, -10}), }, alloc),
         };
+        try self.bodyWorld.addForce(self.gravity);
+        return self;
     }
 
     fn destroyObj(self: *Self, obj: *Object) void {
         const alloc = self.allocator();
-        obj.deinit(alloc);
+        obj.deinit();
         alloc.destroy(obj);
     }
 
@@ -430,10 +549,11 @@ pub const Scene = struct {
         self.camera.deinit(alloc);
         self.tree.forAllContent(self, destroyObj);
         self.bodyWorld.deinit();
+        self.gravity.destroy(alloc);
         self.tree.deinit();
     }
 
-    pub fn update(self: *Self, deltaTime: f32) void {
+    pub fn update(self: *Self, deltaTime: f32) !void {
         self.bodyWorld.update(deltaTime);
 
         self.camera.update(deltaTime);
@@ -452,8 +572,9 @@ pub const Scene = struct {
         var updater: Updater = .{ .alloc = self.allocator(), };
         defer updater.deinit();
         self.tree.forAllContent(&updater, Updater.updateObj);
+
         for (updater.objs.items) |obj| {
-            obj.update(deltaTime);
+            try obj.update(deltaTime);
         }
     }
 
@@ -463,21 +584,17 @@ pub const Scene = struct {
             renderPass: handles.RenderPassEncoder,
 
             fn renderObj(ctx: *const @This(), obj: *Object) void {
-                const dist = switch (obj.mesh.data().?.bound) {
+                const dist = switch (obj.bound) {
                     inline else => |*geo| geom.GJK(3, f32).distance(Convex3, &ctx.scene.camera.frustum, @TypeOf(geo.*), geo, &obj.transform),
                 };
                 if (dist > 1e-4)
                     return;
 
-                obj.updateRendering() catch @panic("Error updating object!");
-
-                const material = obj.material.data().?;
-                ctx.renderPass.wgpuRenderPassEncoderSetPipeline(material.shader.data().?.pipeline.render);
-                const mesh = obj.mesh.data().?;
-                ctx.renderPass.wgpuRenderPassEncoderSetVertexBuffer(0, mesh.vertices.buffer, 0, mesh.vertices.buffer.wgpuBufferGetSize());
-                ctx.renderPass.wgpuRenderPassEncoderSetIndexBuffer(mesh.indices.buffer, wgpu.WGPUIndexFormat_Uint32, 0, mesh.indices.buffer.wgpuBufferGetSize());
-                ctx.renderPass.wgpuRenderPassEncoderSetBindGroup(0, obj.bindGroup, 0, null);
-                ctx.renderPass.wgpuRenderPassEncoderDrawIndexed(mesh.numIndices, 1, 0, 0, 0);
+                for (obj.components.items) |cmp|
+                    switch (cmp) {
+                        .render => |renderCmp| renderCmp.render(obj, ctx.renderPass) catch unreachable,
+                        else => {},
+                    };
             }
         };
         const renderCtx: RenderCtx = .{ .scene = self, .renderPass = renderPass };

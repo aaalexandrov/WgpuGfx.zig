@@ -1,21 +1,6 @@
 const std = @import("std");
 const vm = @import("vec_math.zig");
-
-pub fn minValue(comptime T: type) T {
-    return comptime switch (@typeInfo(T)) {
-        .float => -std.math.inf(T),
-        .int => std.math.minInt(T),
-        else => unreachable,
-    };
-}
-
-pub fn maxValue(comptime T: type) T {
-    return comptime switch (@typeInfo(T)) {
-        .float => std.math.inf(T),
-        .int => std.math.maxInt(T),
-        else => unreachable,
-    };
-}
+const ut = @import("math_util.zig");
 
 pub fn angleToMat2(comptime T: type, angle: T) vm.Mat(2, 2, T).Simd {
     const s = @sin(angle);
@@ -255,8 +240,8 @@ pub fn Sphere(comptime N: u32, comptime T: type) type {
 
 pub fn Box(comptime N: u32, comptime T: type) type {
     return struct {
-        min: Vec.Simd = Vec.splat(maxValue(T)),
-        max: Vec.Simd = Vec.splat(minValue(T)),
+        min: Vec.Simd = Vec.splat(ut.maxValue(T)),
+        max: Vec.Simd = Vec.splat(ut.minValue(T)),
 
         pub const NumCorners: u32 = 1 << N;
         pub const Vec = vm.Vec(N, T);
@@ -340,7 +325,7 @@ pub fn Box(comptime N: u32, comptime T: type) type {
 pub fn OrientedBox(comptime N: u32, comptime T: type) type {
     return struct {
         center: Vec.Simd = Vec.splat(0),
-        halfExtent: Vec.Simd = Vec.splat(minValue(T)),
+        halfExtent: Vec.Simd = Vec.splat(ut.minValue(T)),
         rotation: Rot = .{},
 
         pub const Vec = vm.Vec(N, T);
@@ -418,6 +403,10 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             for (self.vertexIncidence) |*incident|
                 alloc.free(incident.*);
             alloc.free(self.vertexIncidence);
+        }
+
+        pub fn copy(self: *const Self, alloc: std.mem.Allocator) !Self {
+            return try init(self.vertices, self.triIndices, alloc);
         }
 
         pub fn buildIncidence(self: *Self, alloc: std.mem.Allocator) !void {
@@ -956,7 +945,7 @@ pub fn GJK(comptime N: u32, comptime T: type) type {
             const zero = Vec.splat(0);
             const relEps: T = 16 * std.math.floatEps(T);
 
-            var minDotPP = maxValue(T);
+            var minDotPP = ut.maxValue(T);
             var numFailedToImprove: u32 = 0;
 
             while (true) {
@@ -1026,12 +1015,12 @@ pub fn Geom(comptime N: u32, comptime T: type) type {
         pub const Convex_ = Convex(N, T);
         pub const Self = @This();
 
-        pub fn init(comptime G: type, geom: *const G) Self {
+        pub fn init(comptime G: type, geom: *const G, alloc: std.mem.Allocator) Self {
             return switch (G) {
                 Box_ => .{ .box = geom.* },
                 OBox => .{ .obox = geom.* },
                 Sphere_ => .{ .sphere = geom.* },
-                Convex_ => .{ .convex = geom.* },
+                Convex_ => .{ .convex = geom.copy(alloc) },
                 inline else => unreachable,
             };
         }
@@ -1077,6 +1066,13 @@ pub fn GeomRef(comptime N: u32, comptime T: type) type {
                 Sphere_ => .{ .sphere = geom },
                 Convex_ => .{ .convex = geom },
                 else => unreachable,
+            };
+        }
+
+        pub fn copy(self: Self, alloc: std.mem.Allocator) !Geom(N, T) {
+            return switch (self) {
+                .convex => |conv| .{.convex = try conv.copy(alloc)},
+                inline else => |geom| Geom(N, T).init(@TypeOf(geom.*), geom, alloc),
             };
         }
 

@@ -92,16 +92,15 @@ fn initSimpleScene(
         .ao = 1.0,
     }));
 
+    const cubeRenderCmp = try eng.ObjectComponentRef.create(try eng.RenderComponent.init(engine, "Cube", materialPtr, meshPtr), engine.allocator());
+
     var cubeObject = try alloc.create(eng.Object);
-    cubeObject.* = try eng.Object.init(engine, "Cube", materialPtr, meshPtr, &.{});
+    try eng.Object.init(cubeObject, &engine.scene, "Cube", cubeRenderCmp.render.mesh.data().?.bound.ref(), &.{});
+    try cubeRenderCmp.addToParent(cubeObject);
 
-    try cubeObject.addBody(1.0, engine.scene.allocator());
-    const cubeBody = cubeObject.body.?;
-    cubeBody.velocity = Vec3.load(.{10, 0, 25});
-
-    try cubeObject.setScene(&engine.scene);
-
-    try engine.scene.bodyWorld.addForce(try eng.bodies.ForceApplication.create(eng.bodies.ConstantAcceleration, .{.acceleration = Vec3.load(.{0, 0, -10})}, engine.scene.allocator()));
+    const cubeBodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(cubeObject.bound.ref(), 1.0)}, engine.allocator());
+    cubeBodyCmp.body.body.velocity = Vec3.load(.{10, 0, 25});
+    try cubeBodyCmp.addToParent(cubeObject);
 
     try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
@@ -214,7 +213,7 @@ pub fn main(init: std.process.Init) !void {
                     const timeNow = std.Io.Timestamp.now(io, .awake);
                     const timeDelta = durationToSeconds(f64, timePrev.durationTo(timeNow));
 
-                    engine.scene.update(@floatCast(timeDelta));
+                    try engine.scene.update(@floatCast(timeDelta));
 
                     var msgBuf: [256]u8 = undefined;
                     const msg = std.fmt.bufPrint(&msgBuf, "{d:.2} fps", .{1.0 / timeDelta}) catch unreachable;

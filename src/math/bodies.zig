@@ -32,6 +32,11 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                 };
             }
 
+            pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+                _ = self;
+                _ = alloc;
+            }
+
             pub fn getTransform(self: *const Self) Transform {
                 return self.transform.compose(&.{ .position = -self.center });
             }
@@ -48,6 +53,10 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                 return std.math.isFinite(self.mass);
             }
 
+            pub fn addForce(self: *Self, f: Vec.Simd) void {
+                self.acceleration += f / Vec.splat(self.getMass());
+            }
+
             pub fn update(self: *Self, deltaTime: T) void {
                 const deltaTimeVec: Vec.Simd = @splat(deltaTime);
                 self.transform.position += self.velocity * deltaTimeVec + self.acceleration * deltaTimeVec * deltaTimeVec * @as(Vec.Simd, @splat(0.5));
@@ -61,72 +70,86 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
         };
 
-        pub const ForceApplication = struct {
-            vtable: *const VTable,
+        pub const ForceRef = union(enum) {
+            constantAcceleration: *ConstantAcceleration,
+            spring: *SpringForce,
 
-            pub const Body_ = Body(N, T);
-            pub const VTable = struct {
-                deinit: *const fn (self: *Self, alloc: std.mem.Allocator) void,
-                desroyMem: *const fn (self: *Self, alloc: std.mem.Allocator) void,
-                apply: *const fn (self: *const Self, body: *Body) void,
-            };
             pub const Self = @This();
 
-            pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
-                self.vtable.deinit(self, alloc);
+            pub fn init(forcePtr: anytype) Self {
+                return switch (@TypeOf(forcePtr)) {
+                    *ConstantAcceleration => .{ .constantAcceleration = forcePtr, },
+                    *SpringForce => .{ .spring = forcePtr, },
+                    else => unreachable,
+                };
             }
 
-            pub fn create(comptime A: type, application: A, alloc: std.mem.Allocator) !*Self {
-                const ptr = try alloc.create(A);
-                ptr.* = application;
-                return &ptr.application;
+            pub fn deinit(self: Self, alloc: std.mem.Allocator) void {
+                switch (self) {
+                    inline else => |force| force.deinit(alloc),
+                }
             }
 
-            fn destroyMemFunction(comptime A: type) fn (self: *Self, alloc: std.mem.Allocator) void {
-                return struct {
-                    fn destroyMem(self: *Self, alloc: std.mem.Allocator) void {
-                        const application: *A = @alignCast(@fieldParentPtr("application", self));
-                        alloc.destroy(application);
-                    }
-                }.destroyMem;
+            pub fn create(forceInit: anytype, alloc: std.mem.Allocator) !Self {
+                const force = try alloc.create(@TypeOf(forceInit));
+                force.* = forceInit;
+                return init(force);
             }
 
-            pub fn destroy(self: *Self, alloc: std.mem.Allocator) void {
-                self.vtable.deinit(self, alloc);
-                self.vtable.desroyMem(self, alloc);
+            pub fn destroy(self: Self, alloc: std.mem.Allocator) void {
+                self.deinit(alloc);
+                switch (self) {
+                    inline else => |force| alloc.destroy(force),
+                }
             }
 
-            pub fn apply(self: *const Self, body: *Body) void {
-                if (body.isMovable())
-                    self.vtable.apply(self, body);
+            pub fn apply(self: Self, body: *Body) void {
+                switch (self) {
+                    inline else => |force| force.apply(body),
+                }
             }
         };
 
         pub const ConstantAcceleration = struct {
-            application: ForceApplication = .{ .vtable = &VTable },
-            acceleration: Vec.Simd,
+            acceleration: Vec.Simd = @splat(0),
 
-            pub const VTable: ForceApplication.VTable = .{
-                .deinit = deinit,
-                .desroyMem = ForceApplication.destroyMemFunction(Self),
-                .apply = apply,
-            };
             pub const Self = @This();
 
-            pub fn deinit(force: *ForceApplication, alloc: std.mem.Allocator) void {
-                _ = force;
-                _ = alloc;
+            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {
             }
 
-            pub fn apply(force: *const ForceApplication, body: *Body) void {
-                const self: *const Self = @alignCast(@fieldParentPtr("application", force));
+            pub fn apply(self: *const Self, body: *Body) void {
                 body.acceleration += self.acceleration;
+            }
+        };
+
+        pub const SpringForce = struct {
+            anchor: *const Body,
+            springConstant: T,
+            equilibriumLength: T,
+            minLength: T,
+            maxLength: T,
+
+            pub const Eps: T = 1e-4;
+            pub const Self = @This();
+
+            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {
+            }
+
+            pub fn apply(self: *const Self, body: *Body) void {
+                const deltaPos = body.transform.position - self.anchor.transform.position;
+                const dist = Vec.length(deltaPos);
+                if (dist < Eps)
+                    return;
+                const clampedDist = @min(@max(self.minLength, dist), self.maxLength);
+                const f = Vec.splat(self.springConstant * (clampedDist - self.equilibriumLength) / dist) * deltaPos;
+                body.addForce(f);
             }
         };
 
         pub const World = struct {
             tree: Tree,
-            globalForces: std.AutoArrayHashMapUnmanaged(*ForceApplication, void),
+            globalForces: std.AutoArrayHashMapUnmanaged(ForceRef, void),
 
             pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
             pub const Self = @This();
@@ -140,17 +163,15 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
             pub fn deinit(self: *Self) void {
                 const alloc = self.allocator();
-                for (self.globalForces.keys()) |force|
-                    force.destroy(alloc);
                 self.globalForces.deinit(alloc);
                 self.tree.deinit();
             }
 
-            pub fn addForce(self: *Self, force: *ForceApplication) !void {
+            pub fn addForce(self: *Self, force: ForceRef) !void {
                 try self.globalForces.put(self.allocator(), force, {});
             }
 
-            pub fn removeForce(self: *Self, force: *ForceApplication) void {
+            pub fn removeForce(self: *Self, force: ForceRef) void {
                 self.globalForces.swapRemove(force);
             }
 
