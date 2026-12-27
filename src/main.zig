@@ -155,7 +155,8 @@ pub fn main(init: std.process.Init) !void {
     );
     defer fontShader.deinit();
 
-    var engine: eng.Engine = try eng.Engine.init(&device, &eng.Box3{ .min = eng.Vec3.splat(-100.0), .max = eng.Vec3.splat(100) }, "data/pbr.wgsl", surface.format, depthStencilFormat);
+    var engine: eng.Engine = undefined;
+    try eng.Engine.init(&engine, &device, &eng.Box3{ .min = eng.Vec3.splat(-100.0), .max = eng.Vec3.splat(100) }, "data/pbr.wgsl", surface.format, depthStencilFormat);
     defer engine.deinit();
 
     const startWidth, const startHeight = try getWindowSize(window);

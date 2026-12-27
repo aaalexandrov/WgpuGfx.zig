@@ -37,10 +37,9 @@ pub const Engine = struct {
 
     pub const Self = @This();
 
-    pub fn init(device: *wgfx.Device, sceneBox: *const Box3, pbrShaderPath: []const u8, colorFormat: c_uint, depthStencilFormat: c_uint) !Self {
-        var self: Self = undefined;
+    pub fn init(self: *Self, device: *wgfx.Device, sceneBox: *const Box3, pbrShaderPath: []const u8, colorFormat: c_uint, depthStencilFormat: c_uint) !void {
         self.device = device;
-        self.scene = try Scene.init(&self, sceneBox, 10);
+        try Scene.init(&self.scene, self, sceneBox, 10);
         self.pbrShader = .{};
         try self.pbrShader.allocate(self.allocator(), try wgfx.Shader.createRendering(
             device,
@@ -64,7 +63,6 @@ pub const Engine = struct {
                 },
             },
         ));
-        return self;
     }
 
     pub fn deinit(self: *Self) void {
@@ -298,6 +296,7 @@ pub const Mesh = struct {
 pub const ObjectComponentRef = union(enum) {
     render: *RenderComponent,
     body: *BodyComponent,
+    forces: *ForcesComponent,
 
     pub const Self = @This();
 
@@ -305,6 +304,7 @@ pub const ObjectComponentRef = union(enum) {
         return switch (@TypeOf(componentPtr)) {
             *RenderComponent => .{.render = componentPtr},
             *BodyComponent => .{.body = componentPtr},
+            *ForcesComponent => .{.forces = componentPtr},
             else => unreachable,
         };
     }
@@ -392,10 +392,7 @@ pub const RenderComponent = struct {
         self.updateTransform(parent);
     }
 
-    pub fn removeFromParent(self: *Self, parent: *Object) !void {
-        _ = self;
-        _ = parent;
-    }
+    pub fn removeFromParent(_: *Self, _: *Object) !void {}
 
     pub fn updateTransform(self: *Self, parent: *Object) void {
         const transformMat = parent.transform.toMatrix();
@@ -420,11 +417,7 @@ pub const RenderComponent = struct {
         renderPass.wgpuRenderPassEncoderDrawIndexed(mesh.numIndices, 1, 0, 0, 0);
     }
 
-    pub fn update(self: *Self, parent: *Object, deltaTime: f32) !void {
-        _ = self;
-        _ = parent;
-        _ = deltaTime;
-    }
+    pub fn update(_: *Self, _: *Object, _: f32) !void {}
 };
 
 pub const BodyComponent = struct {
@@ -445,10 +438,7 @@ pub const BodyComponent = struct {
         parent.scene.bodyWorld.removeBody(&self.body);
     }
 
-    pub fn updateTransform(self: *Self, parent: *Object) void {
-        _ = self;
-        _ = parent;
-    }
+    pub fn updateTransform(_: *Self, _: *Object) void {}
 
     pub fn update(self: *Self, parent: *Object, deltaTime: f32) !void {
         _ = deltaTime;
@@ -462,6 +452,43 @@ pub const BodyComponent = struct {
             self.body.acceleration = @splat(0);
         }
     }
+};
+
+pub const ForcesComponent = struct {
+    forces: std.ArrayList(bodies.ForceRef) = .empty,
+
+    pub const Self = @This();
+
+    pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+        for (self.forces.items) |force|
+            force.destroy(alloc);
+        self.forces.deinit(alloc);
+    }
+
+    pub fn addToParent(self: *Self, parent: *Object) !void {
+        for (self.forces.items) |force|
+            try parent.scene.bodyWorld.addForce(force);
+    }
+
+    pub fn removeFromParent(self: *Self, parent: *Object) !void {
+        for (self.forces.items) |force|
+            parent.scene.bodyWorld.removeForce(force);
+    }
+
+    pub fn addForce(self: *Self, parent: *Object, force: bodies.ForceRef) !void {
+        std.debug.assert(utl.findWithEql(bodies.ForceRef, self.forces.items, force) == null);
+        try self.forces.append(parent.allocator(), force);
+        try parent.scene.bodyWorld.addForce(force);
+    }
+
+    pub fn removeForce(self: *Self, parent: *Object, force: bodies.ForceRef) void {
+        parent.scene.bodyWorld.removeForce(force);
+        const pos = utl.findWithEql(bodies.ForceRef, self.forces.items, force) orelse unreachable;
+        self.forces.orderedRemove(pos);
+    }
+
+    pub fn updateTransform(_: *Self, _: *Object) void {}
+    pub fn update(_: *Self, _: *Object, _: f32) !void {}
 };
 
 pub const Object = struct {
@@ -505,6 +532,10 @@ pub const Object = struct {
             try cmp.update(self, deltaTime);
     }
 
+    pub fn allocator(self: *const Self) std.mem.Allocator {
+        return self.scene.allocator();
+    }
+
     pub fn getBox(self: *Self) Box3 {
         return self.bound.ref().getBoxWhenTransformed(&self.transform);
     }
@@ -515,14 +546,14 @@ pub const Scene = struct {
     light: Light,
     camera: Camera,
     bodyWorld: bodies.World,
-    gravity: bodies.ForceRef,
+    gravity: bodies.ConstantAcceleration,
 
     const Self = @This();
     const SpatialTree = spatial.GeomTree(3, f32, *Object, Object.getBox);
 
-    pub fn init(engine: *const Engine, box: *const Box3, maxLevels: u6) !Scene {
+    pub fn init(self: *Self, engine: *const Engine, box: *const Box3, maxLevels: u6) !void {
         const alloc = engine.allocator();
-        var self: Self = .{
+        self.* = .{
             .tree = SpatialTree.init(box, maxLevels, alloc),
             .light = try Light.init(engine, "sun", &.{
                 .lightDirection = Vec3.normalize(Vec3.load(.{ 1.0, 2.0, 3.0 })),
@@ -531,10 +562,9 @@ pub const Scene = struct {
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
             .bodyWorld = bodies.World.init(box, maxLevels, alloc),
-            .gravity = try bodies.ForceRef.create(bodies.ConstantAcceleration{ .acceleration = Vec3.load(.{0, 0, -10}), }, alloc),
+            .gravity = .{ .acceleration = Vec3.load(.{0, 0, -10}), },
         };
-        try self.bodyWorld.addForce(self.gravity);
-        return self;
+        try self.bodyWorld.addForce(.{ .constantAcceleration = &self.gravity });
     }
 
     fn destroyObj(self: *Self, obj: *Object) void {
@@ -549,7 +579,6 @@ pub const Scene = struct {
         self.camera.deinit(alloc);
         self.tree.forAllContent(self, destroyObj);
         self.bodyWorld.deinit();
-        self.gravity.destroy(alloc);
         self.tree.deinit();
     }
 
