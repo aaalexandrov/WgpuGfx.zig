@@ -31,7 +31,7 @@ fn lookAt(eye: Vec3.Simd, target: Vec3.Simd, worldUp: Vec3.Simd) Transform {
     };
 }
 
-fn initBodyObject(engine: *eng.Engine, name: []const u8, color: [3]f32, geom: eng.GeomRef3, transform: *const Transform) !*eng.Object {
+fn initBodyObject(engine: *eng.Engine, name: []const u8, color: [3]f32, geom: eng.GeomRef3, density: f32, transform: *const Transform) !*eng.Object {
     const alloc = engine.allocator();
 
     var meshPtr: eng.MeshPtr = .{};
@@ -57,7 +57,7 @@ fn initBodyObject(engine: *eng.Engine, name: []const u8, color: [3]f32, geom: en
     try eng.Object.init(object, &engine.scene, name, geom, &.{});
     try renderCmp.addToParent(object);
 
-    const bodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(object.bound.ref(), 1.0)}, alloc);
+    const bodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(object.bound.ref(), density)}, alloc);
     try bodyCmp.addToParent(object);
 
     try object.setTransform(transform);
@@ -75,11 +75,25 @@ fn initSimpleScene(
     try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
 
-    //var cube: eng.Box3 = .{ .min = @splat(-0.5), .max = @splat(0.5), };
-    //var sphere: eng.Sphere3 = .{ .radius = 0.5 };
-    var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
-    const obj = try initBodyObject(engine, "Cube", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, &.{});
-    obj.getComponent(eng.BodyComponent).?.body.velocity = Vec3.load(.{10, 0, 25});
+    var cube: eng.Box3 = .{ .min = @splat(-0.5), .max = @splat(0.5), };
+    const cubeObj = try initBodyObject(engine, "Cube", .{ 0.85, 0.85, 0.2 }, .{ .box = &cube }, std.math.inf(f32), &.{.position = Vec3.load(.{0, 0, 10})});
+
+    var sphere: eng.Sphere3 = .{ .radius = 0.6 };
+    const sphereObj = try initBodyObject(engine, "Sphere", .{ 0.85, 0.45, 0.2 }, .{ .sphere = &sphere }, 1.0, &.{.position = Vec3.load(.{0, 5, 10})});
+    const springForce = try eng.bodies.ForceRef.create(eng.bodies.SpringForce{
+        .anchor = &cubeObj.getComponent(eng.BodyComponent).?.body,
+        .equilibriumLength = 5,
+        .minLength = 1,
+        .maxLength = 10,
+        .springConstant = 1.0,
+    }, engine.allocator());
+    const sphereForcesCmp = try eng.ObjectComponentRef.create(eng.ForcesComponent{}, engine.allocator());
+    try sphereForcesCmp.addToParent(sphereObj);
+    try sphereForcesCmp.forces.addForce(sphereObj, springForce);
+
+    // var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
+    // const obj = try initBodyObject(engine, "Obox", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, 1.0, &.{});
+    // obj.getComponent(eng.BodyComponent).?.body.velocity = Vec3.load(.{10, 0, 25});
 
 }
 

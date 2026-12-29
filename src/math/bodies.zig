@@ -138,7 +138,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
 
             pub fn apply(self: *const Self, body: *Body) void {
-                const deltaPos = body.transform.position - self.anchor.transform.position;
+                const deltaPos = self.anchor.transform.position - body.transform.position;
                 const dist = Vec.length(deltaPos);
                 if (dist < Eps)
                     return;
