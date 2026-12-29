@@ -304,9 +304,9 @@ pub const ObjectComponentRef = union(enum) {
 
     pub fn init(componentPtr: anytype) Self {
         return switch (@TypeOf(componentPtr)) {
-            *RenderComponent => .{.render = componentPtr},
-            *BodyComponent => .{.body = componentPtr},
-            *ForcesComponent => .{.forces = componentPtr},
+            *RenderComponent => .{ .render = componentPtr },
+            *BodyComponent => .{ .body = componentPtr },
+            *ForcesComponent => .{ .forces = componentPtr },
             else => unreachable,
         };
     }
@@ -446,7 +446,12 @@ pub const BodyComponent = struct {
         parent.scene.bodyWorld.removeBody(&self.body);
     }
 
-    pub fn updateTransform(_: *Self, _: *Object) void {}
+    pub fn updateTransform(self: *Self, parent: *Object) void {
+        if (parent.scene.bodyWorld.inUpdate)
+            return; // skip update notifications initiated from own update() via calling the parent's setTransform()
+        self.body.setTransform(&parent.transform);
+        parent.scene.bodyWorld.updateBodyTransform(&self.body) catch unreachable;
+    }
 
     pub fn update(self: *Self, parent: *Object, deltaTime: f32) !void {
         _ = deltaTime;
@@ -579,7 +584,9 @@ pub const Scene = struct {
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
             .bodyWorld = bodies.World.init(box, maxLevels, alloc),
-            .gravity = .{ .acceleration = Vec3.load(.{0, 0, -10}), },
+            .gravity = .{
+                .acceleration = Vec3.load(.{ 0, 0, -10 }),
+            },
         };
         try self.bodyWorld.addForce(.{ .constantAcceleration = &self.gravity });
     }
@@ -615,7 +622,9 @@ pub const Scene = struct {
                 upd.objs.append(upd.alloc, obj) catch unreachable;
             }
         };
-        var updater: Updater = .{ .alloc = self.allocator(), };
+        var updater: Updater = .{
+            .alloc = self.allocator(),
+        };
         defer updater.deinit();
         self.tree.forAllContent(&updater, Updater.updateObj);
 

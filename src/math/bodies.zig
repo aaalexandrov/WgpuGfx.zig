@@ -78,8 +78,12 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
             pub fn init(forcePtr: anytype) Self {
                 return switch (@TypeOf(forcePtr)) {
-                    *ConstantAcceleration => .{ .constantAcceleration = forcePtr, },
-                    *SpringForce => .{ .spring = forcePtr, },
+                    *ConstantAcceleration => .{
+                        .constantAcceleration = forcePtr,
+                    },
+                    *SpringForce => .{
+                        .spring = forcePtr,
+                    },
                     else => unreachable,
                 };
             }
@@ -115,8 +119,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
             pub const Self = @This();
 
-            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {
-            }
+            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {}
 
             pub fn apply(self: *const Self, body: *Body) void {
                 if (body.isMovable())
@@ -134,8 +137,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             pub const Eps: T = 1e-4;
             pub const Self = @This();
 
-            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {
-            }
+            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {}
 
             pub fn apply(self: *const Self, body: *Body) void {
                 const deltaPos = self.anchor.transform.position - body.transform.position;
@@ -150,6 +152,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
         pub const World = struct {
             tree: Tree,
+            inUpdate: bool = false,
             globalForces: std.AutoArrayHashMapUnmanaged(ForceRef, void),
 
             pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
@@ -157,8 +160,8 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
             pub fn init(box: *const Box, maxLevels: u6, alloc: std.mem.Allocator) World {
                 return .{
-                  .tree = Tree.init(box, maxLevels, alloc),
-                  .globalForces = .empty,
+                    .tree = Tree.init(box, maxLevels, alloc),
+                    .globalForces = .empty,
                 };
             }
 
@@ -193,6 +196,10 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
 
             pub fn update(self: *Self, deltaTime: f32) void {
+                std.debug.assert(!self.inUpdate);
+                self.inUpdate = true;
+                defer self.inUpdate = false;
+
                 const BodyUpdater = struct {
                     world: *Self,
                     deltaTime: f32,
@@ -204,7 +211,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                         upd.world.updateBodyTransform(body) catch unreachable;
                     }
                 };
-                const updater: BodyUpdater = .{.world = self, .deltaTime = deltaTime};
+                const updater: BodyUpdater = .{ .world = self, .deltaTime = deltaTime };
                 self.tree.forAllContent(&updater, BodyUpdater.updateBody);
             }
 

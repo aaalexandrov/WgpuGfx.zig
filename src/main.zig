@@ -57,7 +57,7 @@ fn initBodyObject(engine: *eng.Engine, name: []const u8, color: [3]f32, geom: en
     try eng.Object.init(object, &engine.scene, name, geom, &.{});
     try renderCmp.addToParent(object);
 
-    const bodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(object.bound.ref(), density)}, alloc);
+    const bodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{ .body = .init(object.bound.ref(), density) }, alloc);
     try bodyCmp.addToParent(object);
 
     try object.setTransform(transform);
@@ -75,17 +75,23 @@ fn initSimpleScene(
     try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
 
-    var cube: eng.Box3 = .{ .min = @splat(-0.5), .max = @splat(0.5), };
-    const cubeObj = try initBodyObject(engine, "Cube", .{ 0.85, 0.85, 0.2 }, .{ .box = &cube }, std.math.inf(f32), &.{.position = Vec3.load(.{0, 0, 10})});
+    var cube: eng.Box3 = .{
+        .min = @splat(-0.5),
+        .max = @splat(0.5),
+    };
+    const cubeObj = try initBodyObject(engine, "Cube", .{ 0.85, 0.85, 0.2 }, .{ .box = &cube }, std.math.inf(f32), &.{ .position = Vec3.load(.{ 0, 0, 10 }) });
+    // _ = cubeObj;
 
     var sphere: eng.Sphere3 = .{ .radius = 0.6 };
-    const sphereObj = try initBodyObject(engine, "Sphere", .{ 0.85, 0.45, 0.2 }, .{ .sphere = &sphere }, 1.0, &.{.position = Vec3.load(.{0, 5, 10})});
+    const sphereObj = try initBodyObject(engine, "Sphere", .{ 0.85, 0.45, 0.2 }, .{ .sphere = &sphere }, 1.0, &.{ .position = Vec3.load(.{ 0, 5, 10 }) });
+    // _ = sphereObj;
+
     const springForce = try eng.bodies.ForceRef.create(eng.bodies.SpringForce{
         .anchor = &cubeObj.getComponent(eng.BodyComponent).?.body,
         .equilibriumLength = 5,
-        .minLength = 1,
+        .minLength = 5,
         .maxLength = 10,
-        .springConstant = 1.0,
+        .springConstant = 10.0,
     }, engine.allocator());
     const sphereForcesCmp = try eng.ObjectComponentRef.create(eng.ForcesComponent{}, engine.allocator());
     try sphereForcesCmp.addToParent(sphereObj);
