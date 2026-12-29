@@ -481,8 +481,8 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
             comptime if (N != 3) unreachable;
             std.debug.assert(segments >= 4);
             var self: Self = .{
-                .vertices = try alloc.alloc(Vec.Simd, segments * (segments / 2 - 2) + 2),
-                .triIndices = try alloc.alloc(u32, segments * ((segments / 2 - 2) * 2 + 1) * 3),
+                .vertices = try alloc.alloc(Vec.Simd, segments * (segments / 2 - 1) + 2),
+                .triIndices = try alloc.alloc(u32, segments * (segments / 2 - 1) * 2 * 3),
             };
 
             const deltaAng = 2 * std.math.pi / @as(T, @floatFromInt(segments));
@@ -496,38 +496,38 @@ pub fn Convex(comptime N: u32, comptime T: type) type {
                 const hAng = @as(T, @floatFromInt(h)) * deltaAng;
                 const hcos = @cos(hAng);
                 const hsin = @sin(hAng);
-                for (1..segments / 2 - 1) |v| {
+                for (1..segments / 2) |v| {
                     const vAng = @as(T, @floatFromInt(v)) * deltaAng;
                     const vcos = @cos(vAng);
                     const vsin = @sin(vAng);
                     const dir = Vec.load(.{hcos * vsin, hsin * vsin, vcos}) * Vec.splat(sphere.radius);
-                    const h0v0Index: u32 = @intCast(h * (segments / 2 - 2) + v - 1);
+                    const h0v0Index: u32 = @intCast(h * (segments / 2 - 1) + v - 1);
                     self.vertices[h0v0Index] = sphere.center + dir;
 
                     const nextH = if (h < segments - 1) h + 1 else 0;
-                    const h1v0Index: u32 = @intCast(nextH * (segments / 2 - 2) + v - 1);
+                    const h1v0Index: u32 = @intCast(nextH * (segments / 2 - 1) + v - 1);
                     if (v == 1) {
                         self.triIndices[tri + 0] = topIndex;
-                        self.triIndices[tri + 1] = h1v0Index;
-                        self.triIndices[tri + 2] = h0v0Index;
+                        self.triIndices[tri + 1] = h0v0Index;
+                        self.triIndices[tri + 2] = h1v0Index;
                         tri += 3;
                     }
+                    const nextV = v + 1;
+                    const h0v1Index: u32 = @intCast(h * (segments / 2 - 1) + nextV - 1);
+                    const h1v1Index: u32 = @intCast(nextH * (segments / 2 - 1) + nextV - 1);
                     if (v < segments / 2 - 1) {
-                        const nextV = if (v < segments / 2 - 1) v + 1 else 0;
-                        const h0v1Index: u32 = @intCast(h * (segments / 2 - 2) + nextV - 1);
-                        const h1v1Index: u32 = @intCast(nextH * (segments / 2 - 2) + nextV - 1);
                         self.triIndices[tri + 0] = h0v0Index;
-                        self.triIndices[tri + 1] = h1v0Index;
-                        self.triIndices[tri + 2] = h0v1Index;
+                        self.triIndices[tri + 1] = h0v1Index;
+                        self.triIndices[tri + 2] = h1v0Index;
 
                         self.triIndices[tri + 3] = h1v0Index;
-                        self.triIndices[tri + 4] = h1v1Index;
-                        self.triIndices[tri + 5] = h0v1Index;
+                        self.triIndices[tri + 4] = h0v1Index;
+                        self.triIndices[tri + 5] = h1v1Index;
                         tri += 6;
                     } else {
                         self.triIndices[tri + 0] = h0v0Index;
-                        self.triIndices[tri + 1] = h1v0Index;
-                        self.triIndices[tri + 2] = bottomIndex;
+                        self.triIndices[tri + 1] = bottomIndex;
+                        self.triIndices[tri + 2] = h1v0Index;
                         tri += 3;
                     }
                 }
@@ -1202,7 +1202,7 @@ test "Geom/Ref" {
     const boxRef = GeomRef(3, f32).init(@TypeOf(box), &box);
     try std.testing.expectEqual(&box, boxRef.box);
 
-    var boxGeom = Geom(3, f32).init(@TypeOf(box), &box);
+    var boxGeom = Geom(3, f32).init(@TypeOf(box), &box, std.testing.allocator);
     defer boxGeom.deinit(std.testing.allocator);
     try std.testing.expect(@reduce(.And, box.min == boxGeom.box.min));
     try std.testing.expect(@reduce(.And, box.max == boxGeom.box.max));

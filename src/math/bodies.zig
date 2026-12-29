@@ -119,7 +119,8 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
 
             pub fn apply(self: *const Self, body: *Body) void {
-                body.acceleration += self.acceleration;
+                if (body.isMovable())
+                    body.acceleration += self.acceleration;
             }
         };
 

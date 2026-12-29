@@ -323,6 +323,12 @@ pub const ObjectComponentRef = union(enum) {
         return init(component);
     }
 
+    pub fn asType(self: Self, comptime C: type) ?*C {
+        return switch (self) {
+            inline else => |component| if (@TypeOf(component) == *C) component else null,
+        };
+    }
+
     pub fn destroy(self: Self, alloc: std.mem.Allocator) void {
         self.deinit(alloc);
         switch (self) {
@@ -536,6 +542,15 @@ pub const Object = struct {
 
     pub fn allocator(self: *const Self) std.mem.Allocator {
         return self.scene.allocator();
+    }
+
+    pub fn getComponent(self: *const Self, comptime C: type) ?*C {
+        for (self.components.items) |cmp| {
+            const asC = cmp.asType(C);
+            if (asC != null)
+                return asC;
+        }
+        return null;
     }
 
     pub fn getBox(self: *Self) Box3 {

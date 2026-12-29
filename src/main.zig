@@ -20,44 +20,6 @@ const sceneFovY = std.math.degreesToRadians(60);
 const sceneNear: f32 = 0.1;
 const sceneFar: f32 = 500.0;
 
-const CubeMesh = struct {
-    vertices: [24]pbr.Vertex,
-    indices: [36]u32,
-};
-
-fn makeCube(size: f32, alloc: std.mem.Allocator) !CubeMesh {
-    const h = size * 0.5;
-    const box: eng.Box3 = .{
-        .min = Vec3.splat(-h),
-        .max = Vec3.splat(h),
-    };
-    var convex = try eng.Convex3.initFromBox(&box, alloc);
-    defer convex.deinit(alloc);
-
-    var res: CubeMesh = undefined;
-    for (0..3) |d| {
-        for (0..2) |side| {
-            const baseInd = (d * 2 + side) * 6;
-            const baseVertInd: u32 = @intCast((d * 2 + side) * 4);
-            const normal = Vec3.cardinal(@intCast(d), if (side == 0) -1 else 1);
-            res.vertices[baseVertInd + 0] = .{ .position = convex.vertices[convex.triIndices[baseInd + 0]], .normal = normal };
-            res.vertices[baseVertInd + 1] = .{ .position = convex.vertices[convex.triIndices[baseInd + 1]], .normal = normal };
-            res.vertices[baseVertInd + 2] = .{ .position = convex.vertices[convex.triIndices[baseInd + 2]], .normal = normal };
-            res.vertices[baseVertInd + 3] = .{ .position = convex.vertices[convex.triIndices[baseInd + 3]], .normal = normal };
-
-            res.indices[baseInd + 0] = baseVertInd + 0;
-            res.indices[baseInd + 1] = baseVertInd + 1;
-            res.indices[baseInd + 2] = baseVertInd + 2;
-
-            res.indices[baseInd + 3] = baseVertInd + 3;
-            res.indices[baseInd + 4] = baseVertInd + 2;
-            res.indices[baseInd + 5] = baseVertInd + 1;
-        }
-    }
-
-    return res;
-}
-
 fn lookAt(eye: Vec3.Simd, target: Vec3.Simd, worldUp: Vec3.Simd) Transform {
     const back = Vec3.normalize(eye - target);
     const right = Vec3.normalize(Vec3.cross(worldUp, back));
@@ -69,6 +31,40 @@ fn lookAt(eye: Vec3.Simd, target: Vec3.Simd, worldUp: Vec3.Simd) Transform {
     };
 }
 
+fn initBodyObject(engine: *eng.Engine, name: []const u8, color: [3]f32, geom: eng.GeomRef3, transform: *const Transform) !*eng.Object {
+    const alloc = engine.allocator();
+
+    var meshPtr: eng.MeshPtr = .{};
+    defer meshPtr.clear(alloc);
+    var geomConvex = try geom.toConvex(alloc);
+    var meshData = try pbr.Mesh.initFromConvex(&geomConvex, std.meta.activeTag(geom) == .sphere, alloc);
+    geomConvex.deinit(alloc);
+    try meshPtr.allocate(alloc, eng.Mesh.init(engine, name, meshData.vertices, meshData.indices));
+    meshData.deinit(alloc);
+
+    var materialPtr: eng.MaterialPtr = .{};
+    defer materialPtr.clear(alloc);
+    try materialPtr.allocate(alloc, try eng.Material.init(engine, name, &.{
+        .albedo = color,
+        .roughness = 0.35,
+        .metallic = 0.0,
+        .ao = 1.0,
+    }));
+
+    const renderCmp = try eng.ObjectComponentRef.create(try eng.RenderComponent.init(engine, name, materialPtr, meshPtr), alloc);
+
+    var object = try alloc.create(eng.Object);
+    try eng.Object.init(object, &engine.scene, name, geom, &.{});
+    try renderCmp.addToParent(object);
+
+    const bodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(object.bound.ref(), 1.0)}, alloc);
+    try bodyCmp.addToParent(object);
+
+    try object.setTransform(transform);
+
+    return object;
+}
+
 fn initSimpleScene(
     engine: *eng.Engine,
     eye: Vec3.Simd,
@@ -76,42 +72,15 @@ fn initSimpleScene(
     worldUp: Vec3.Simd,
     aspect: f32,
 ) !void {
-    const alloc = engine.allocator();
-
-    var meshPtr: eng.MeshPtr = .{};
-    defer meshPtr.clear(alloc); // the scene copies the handle, this one only lives until addObject
-    const cube = try makeCube(1.0, alloc);
-    try meshPtr.allocate(alloc, eng.Mesh.init(engine, "Cube", &cube.vertices, &cube.indices));
-
-    var materialPtr: eng.MaterialPtr = .{};
-    defer materialPtr.clear(alloc);
-    try materialPtr.allocate(alloc, try eng.Material.init(engine, "CubeMaterial", &.{
-        .albedo = .{ 0.85, 0.45, 0.2 },
-        .roughness = 0.35,
-        .metallic = 0.0,
-        .ao = 1.0,
-    }));
-
-//     const obox: eng.OBox3 = .{ .center = Vec3.load(.{1, 2, 3}), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, .halfExtent = Vec3.load(.{2, 3, 4}) };
-//     var obConvex = try eng.Convex3.initFromOBox(&obox, alloc);
-//     obConvex.deinit(alloc);
-//
-//     const sphere: eng.Sphere3 = .{ .center = Vec3.load(.{3, 4, 5}), .radius = 0.7 };
-//     var sphereConvex = try eng.Convex3.initFromSphere(&sphere, 16, alloc);
-//     sphereConvex.deinit(alloc);
-
-    const cubeRenderCmp = try eng.ObjectComponentRef.create(try eng.RenderComponent.init(engine, "Cube", materialPtr, meshPtr), alloc);
-
-    var cubeObject = try alloc.create(eng.Object);
-    try eng.Object.init(cubeObject, &engine.scene, "Cube", cubeRenderCmp.render.mesh.data().?.bound.ref(), &.{});
-    try cubeRenderCmp.addToParent(cubeObject);
-
-    const cubeBodyCmp = try eng.ObjectComponentRef.create(eng.BodyComponent{.body = .init(cubeObject.bound.ref(), 1.0)}, alloc);
-    cubeBodyCmp.body.body.velocity = Vec3.load(.{10, 0, 25});
-    try cubeBodyCmp.addToParent(cubeObject);
-
     try engine.scene.camera.setTransform(&lookAt(eye, target, worldUp));
     try engine.scene.camera.setProj(&Mat4.perspective(sceneFovY, aspect, sceneNear, sceneFar));
+
+    //var cube: eng.Box3 = .{ .min = @splat(-0.5), .max = @splat(0.5), };
+    //var sphere: eng.Sphere3 = .{ .radius = 0.5 };
+    var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
+    const obj = try initBodyObject(engine, "Cube", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, &.{});
+    obj.getComponent(eng.BodyComponent).?.body.velocity = Vec3.load(.{10, 0, 25});
+
 }
 
 pub fn main(init: std.process.Init) !void {
