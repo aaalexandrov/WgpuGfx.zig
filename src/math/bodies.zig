@@ -1,4 +1,5 @@
 const std = @import("std");
+const utl = @import("../util/util.zig");
 const vm = @import("vec_math.zig");
 const geom = @import("geom.zig");
 const spatial = @import("spatial.zig");
@@ -153,7 +154,9 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
         pub const World = struct {
             tree: Tree,
             inUpdate: bool = false,
-            globalForces: std.AutoArrayHashMapUnmanaged(ForceRef, void),
+            globalForces: std.AutoArrayHashMapUnmanaged(ForceRef, void) = .empty,
+            forceToBodies: std.AutoArrayHashMapUnmanaged(ForceRef, std.ArrayList(*Body)) = .empty,
+            bodyToForces: std.AutoArrayHashMapUnmanaged(*Body, std.ArrayList(ForceRef)) = .empty,
 
             pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
             pub const Self = @This();
@@ -168,15 +171,59 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             pub fn deinit(self: *Self) void {
                 const alloc = self.allocator();
                 self.globalForces.deinit(alloc);
+                for (self.forceToBodies.values()) |*bodies|
+                    bodies.deinit(alloc);
+                self.forceToBodies.deinit(alloc);
+                for (self.bodyToForces.values()) |*forces|
+                    forces.deinit(alloc);
+                self.bodyToForces.deinit(alloc);
                 self.tree.deinit();
             }
 
-            pub fn addForce(self: *Self, force: ForceRef) !void {
-                try self.globalForces.put(self.allocator(), force, {});
+            pub fn addForce(self: *Self, force: ForceRef, targetBody: ?*Body) !void {
+                if (targetBody) |body| {
+                    const alloc = self.allocator();
+                    const forceRes = try self.forceToBodies.getOrPutValue(alloc, force, .empty);
+                    std.debug.assert(std.mem.findScalar(*Body, forceRes.value_ptr.items, body) == null);
+                    try forceRes.value_ptr.append(alloc, body);
+
+                    const bodyRes = try self.bodyToForces.getOrPutValue(alloc, body, .empty);
+                    std.debug.assert(utl.findWithEql(ForceRef, bodyRes.value_ptr.items, force) == null);
+                    try bodyRes.value_ptr.append(alloc, force);
+                } else
+                    try self.globalForces.put(self.allocator(), force, {});
             }
 
-            pub fn removeForce(self: *Self, force: ForceRef) void {
-                self.globalForces.swapRemove(force);
+            pub fn removeForce(self: *Self, force: ForceRef, targetBody: ?*Body) void {
+                if (targetBody) |body| {
+                    std.debug.assert(!self.globalForces.contains(force));
+                    if (self.forceToBodies.getEntry(force)) |bodies| {
+                        const ind = std.mem.findScalar(*Body, bodies.value_ptr.items, body).?;
+                        bodies.swapRemove(ind);
+                    }
+
+                    if (self.bodyToForces.getEntry(body)) |forces| {
+                        const ind = utl.findWithEql(ForceRef, forces.value_ptr.items, force).?;
+                        forces.swapRemove(ind);
+                    }
+                } else {
+                    if (!self.globalForces.swapRemove(force)) {
+                        if (self.forceToBodies.getEntry(force)) |bodies| {
+                            for (bodies.value_ptr.items) |body| {
+                                const forces = self.bodyToForces.getEntry(body).?;
+                                const ind = utl.findWithEql(ForceRef, forces.value_ptr.items, force).?;
+                                forces.swapRemove(ind);
+                            }
+                        }
+                    }
+                }
+            }
+
+            pub fn getForceTargetBodies(self: *Self, force: ForceRef) []*Bodies {
+                return if (self.forceToBodies.getEntry(force)) |bodies|
+                    bodies.value_ptr.items
+                else
+                    .{};
             }
 
             pub fn addBody(self: *Self, body: *Body) !void {
@@ -204,8 +251,11 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                     world: *Self,
                     deltaTime: f32,
                     fn updateBody(upd: *const @This(), body: *Body) void {
-                        for (upd.world.globalForces.keys()) |force| {
+                        for (upd.world.globalForces.keys()) |force|
                             force.apply(body);
+                        if (upd.world.bodyToForces.getEntry(body)) |forces| {
+                            for (forces.value_ptr.items) |force|
+                                force.apply(body);
                         }
                         body.update(upd.deltaTime);
                         upd.world.updateBodyTransform(body) catch unreachable;

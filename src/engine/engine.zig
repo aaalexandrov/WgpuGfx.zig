@@ -479,25 +479,37 @@ pub const ForcesComponent = struct {
     }
 
     pub fn addToParent(self: *Self, parent: *Object) !void {
-        for (self.forces.items) |force|
-            try parent.scene.bodyWorld.addForce(force);
+        _ = parent;
+        std.debug.assert(self.forces.items.len == 0);
     }
 
     pub fn removeFromParent(self: *Self, parent: *Object) !void {
         for (self.forces.items) |force|
-            parent.scene.bodyWorld.removeForce(force);
+            parent.scene.bodyWorld.removeForce(force, null);
     }
 
-    pub fn addForce(self: *Self, parent: *Object, force: bodies.ForceRef) !void {
+    pub fn addForce(self: *Self, parent: *Object, force: bodies.ForceRef, targetBodies: []*bodies.Body) !void {
         std.debug.assert(utl.findWithEql(bodies.ForceRef, self.forces.items, force) == null);
         try self.forces.append(parent.allocator(), force);
-        try parent.scene.bodyWorld.addForce(force);
+        if (targetBodies.len > 0) {
+            for (targetBodies) |body|
+                try parent.scene.bodyWorld.addForce(force, body);
+        } else
+            try parent.scene.bodyWorld.addForce(force, null);
     }
 
-    pub fn removeForce(self: *Self, parent: *Object, force: bodies.ForceRef) void {
-        parent.scene.bodyWorld.removeForce(force);
-        const pos = utl.findWithEql(bodies.ForceRef, self.forces.items, force) orelse unreachable;
-        self.forces.orderedRemove(pos);
+    pub fn removeForce(self: *Self, parent: *Object, force: bodies.ForceRef, targetBodies: []*bodies.Body) void {
+        var hasApplications = false;
+        if (targetBodies.len > 0) {
+            for (targetBodies) |body|
+                parent.scene.bodyWorld.removeForce(force, body);
+            hasApplications = parent.scene.bodyWorld.getForceTargetBodies(force).len > 0;
+        } else
+            parent.scene.bodyWorld.removeForce(force, null);
+        if (!hasApplications) {
+            const pos = utl.findWithEql(bodies.ForceRef, self.forces.items, force).?;
+            self.forces.orderedRemove(pos);
+        }
     }
 
     pub fn updateTransform(_: *Self, _: *Object) void {}
@@ -588,7 +600,7 @@ pub const Scene = struct {
                 .acceleration = Vec3.load(.{ 0, 0, -10 }),
             },
         };
-        try self.bodyWorld.addForce(.{ .constantAcceleration = &self.gravity });
+        try self.bodyWorld.addForce(.{ .constantAcceleration = &self.gravity }, null);
     }
 
     fn destroyObj(self: *Self, obj: *Object) void {

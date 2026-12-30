@@ -95,12 +95,13 @@ fn initSimpleScene(
     }, engine.allocator());
     const sphereForcesCmp = try eng.ObjectComponentRef.create(eng.ForcesComponent{}, engine.allocator());
     try sphereForcesCmp.addToParent(sphereObj);
-    try sphereForcesCmp.forces.addForce(sphereObj, springForce);
+    var bodyCmp: [1]*eng.bodies.Body = .{&sphereObj.getComponent(eng.BodyComponent).?.body};
 
-    // var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
-    // const obj = try initBodyObject(engine, "Obox", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, 1.0, &.{});
-    // obj.getComponent(eng.BodyComponent).?.body.velocity = Vec3.load(.{10, 0, 25});
+    try sphereForcesCmp.forces.addForce(sphereObj, springForce, &bodyCmp);
 
+    var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
+    const obj = try initBodyObject(engine, "Obox", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, 1.0, &.{});
+    obj.getComponent(eng.BodyComponent).?.body.velocity = Vec3.load(.{10, 0, 25});
 }
 
 pub fn main(init: std.process.Init) !void {
