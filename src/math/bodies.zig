@@ -74,17 +74,15 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
         pub const ForceRef = union(enum) {
             constantAcceleration: *ConstantAcceleration,
             spring: *SpringForce,
+            drag: *DragForce,
 
             pub const Self = @This();
 
             pub fn init(forcePtr: anytype) Self {
                 return switch (@TypeOf(forcePtr)) {
-                    *ConstantAcceleration => .{
-                        .constantAcceleration = forcePtr,
-                    },
-                    *SpringForce => .{
-                        .spring = forcePtr,
-                    },
+                    *ConstantAcceleration => .{ .constantAcceleration = forcePtr, },
+                    *SpringForce => .{ .spring = forcePtr, },
+                    *DragForce => .{ .drag = forcePtr, },
                     else => unreachable,
                 };
             }
@@ -125,6 +123,22 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             pub fn apply(self: *const Self, body: *Body) void {
                 if (body.isMovable())
                     body.acceleration += self.acceleration;
+            }
+        };
+
+        pub const DragForce = struct {
+            k1: T = 1, // first degree coef
+            k2: T = 1, // squared (second degree) coef
+
+            pub const Self = @This();
+
+            pub fn deinit(_: *const Self, _: std.mem.Allocator) void {}
+
+            pub fn apply(self: *const Self, body: *Body) void {
+                const dragCoef = Vec.length(body.velocity);
+                const magnitude = self.k1 + self.k2 * dragCoef; // contains an implicit * dragCoef which cancels out when normalizing the velocity to get the direction
+                const dragForce = -body.velocity * Vec.splat(magnitude);
+                body.addForce(dragForce);
             }
         };
 

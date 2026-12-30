@@ -86,6 +86,10 @@ fn initSimpleScene(
     const sphereObj = try initBodyObject(engine, "Sphere", .{ 0.85, 0.45, 0.2 }, .{ .sphere = &sphere }, 1.0, &.{ .position = Vec3.load(.{ 0, 5, 10 }) });
     // _ = sphereObj;
 
+    const sphereForcesCmp = try eng.ObjectComponentRef.create(eng.ForcesComponent{}, engine.allocator());
+    try sphereForcesCmp.addToParent(sphereObj);
+    var bodyCmp: [1]*eng.bodies.Body = .{&sphereObj.getComponent(eng.BodyComponent).?.body};
+
     const springForce = try eng.bodies.ForceRef.create(eng.bodies.SpringForce{
         .anchor = &cubeObj.getComponent(eng.BodyComponent).?.body,
         .equilibriumLength = 5,
@@ -93,11 +97,13 @@ fn initSimpleScene(
         .maxLength = 10,
         .springConstant = 10.0,
     }, engine.allocator());
-    const sphereForcesCmp = try eng.ObjectComponentRef.create(eng.ForcesComponent{}, engine.allocator());
-    try sphereForcesCmp.addToParent(sphereObj);
-    var bodyCmp: [1]*eng.bodies.Body = .{&sphereObj.getComponent(eng.BodyComponent).?.body};
-
     try sphereForcesCmp.forces.addForce(sphereObj, springForce, &bodyCmp);
+
+    const dragForce = try eng.bodies.ForceRef.create(eng.bodies.DragForce{
+        .k1 = 0.01,
+        .k2 = 0.01,
+    }, engine.allocator());
+    try sphereForcesCmp.forces.addForce(sphereObj, dragForce, &bodyCmp);
 
     var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
     const obj = try initBodyObject(engine, "Obox", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, 1.0, &.{});
