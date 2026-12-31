@@ -165,6 +165,39 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
         };
 
+        pub const BodyContact = struct {
+            bodies: [2]*Body,
+            restitution: T,
+            normal: Vec.Simd,
+
+            pub const Self = @This();
+
+            pub fn resolveVelocities(self: *const Self) void {
+                std.debug.assert(std.math.approxEqAbs(T, Vec.length(self.normal), 1.0, 1e-5));
+
+                const deltaVN = (1.0 - self.restitution) * Vec.dot(self.bodies[1].velocity - self.bodies[0].velocity, self.normal);
+                if (deltaVN > 0)
+                    return; // bodies are separating
+
+                if (self.bodies[0].isMovable() and self.bodies[1].isMovable()) {
+                    const deltaImp = deltaVN / (self.bodies[0].mass + self.bodies[1].mass);
+
+                    const deltaV0 = deltaImp * self.bodies[1].mass;
+                    self.bodies[0].velocity -= Vec.splat(deltaV0) * self.normal;
+
+                    const deltaV1 = deltaImp * self.bodies[0].mass;
+                    self.bodies[1].velocity += Vec.splat(deltaV1) * self.normal;
+                } else {
+                    if (self.bodies[0].isMovable())
+                        self.bodies[0] -= Vec.splat(deltaVN) * self.normal
+                    else if (self.bodies[1].isMovable())
+                        self.bodies[1] += Vec.splat(deltaVN) * self.normal
+                    else
+                        unreachable;
+                }
+            }
+        };
+
         pub const World = struct {
             tree: Tree,
             inUpdate: bool = false,
