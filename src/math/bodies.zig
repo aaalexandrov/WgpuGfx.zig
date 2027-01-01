@@ -168,33 +168,61 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
         pub const BodyContact = struct {
             bodies: [2]*Body,
             restitution: T,
+            penetration: T,
             normal: Vec.Simd,
 
             pub const Self = @This();
 
-            pub fn resolveVelocities(self: *const Self) void {
+            pub fn resolvePenetration(self: *const Self) void {
+                if (self.penetration <= 0)
+                    return;
+                const displacement = Vec.splat(self.penetration) * self.normal;
+                if (self.bodies[0].isMovable()) {
+                    if (self.bodies[1].isMovable()) {
+                        self.bodies[0].transform.position -= Vec.splat(self.bodies[1].mass / (self.bodies[0].mass + self.bodies[1].mass)) * displacement;
+                        self.bodies[1].transform.position += Vec.splat(self.bodies[0].mass / (self.bodies[0].mass + self.bodies[1].mass)) * displacement;
+                    } else
+                        self.bodies[0].transform.position -= displacement;
+                } else if (self.bodies[1].isMovable())
+                    self.bodies[1].transform.position += displacement
+                else
+                    unreachable;
+            }
+
+            pub fn resolveVelocities(self: *const Self, deltaTime: T) void {
                 std.debug.assert(std.math.approxEqAbs(T, Vec.length(self.normal), 1.0, 1e-5));
 
-                const deltaVN = (1.0 - self.restitution) * Vec.dot(self.bodies[1].velocity - self.bodies[0].velocity, self.normal);
-                if (deltaVN > 0)
+                const deltaV = Vec.dot(self.bodies[1].velocity - self.bodies[0].velocity, self.normal);
+                if (deltaV > 0)
                     return; // bodies are separating
 
-                if (self.bodies[0].isMovable() and self.bodies[1].isMovable()) {
-                    const deltaImp = deltaVN / (self.bodies[0].mass + self.bodies[1].mass);
+                var newDeltaV = -deltaV * self.restitution;
 
-                    const deltaV0 = deltaImp * self.bodies[1].mass;
-                    self.bodies[0].velocity -= Vec.splat(deltaV0) * self.normal;
+                const deltaVFromAccel = Vec.dot(self.bodies[1].acceleration - self.bodies[0].acceleration, self.normal) * deltaTime;
+                if (newDeltaV < -deltaVFromAccel) // if the separation velocity is less than a single frame's worth of acceleration, make the target delta V = 0
+                    newDeltaV = 0;
 
-                    const deltaV1 = deltaImp * self.bodies[0].mass;
-                    self.bodies[1].velocity += Vec.splat(deltaV1) * self.normal;
-                } else {
-                    if (self.bodies[0].isMovable())
-                        self.bodies[0] -= Vec.splat(deltaVN) * self.normal
-                    else if (self.bodies[1].isMovable())
-                        self.bodies[1] += Vec.splat(deltaVN) * self.normal
-                    else
-                        unreachable;
-                }
+                const deltaVDiff = newDeltaV - deltaV;
+                if (self.bodies[0].isMovable()) {
+                    if (self.bodies[1].isMovable()) {
+                        const deltaImp = deltaVDiff / (self.bodies[0].mass + self.bodies[1].mass);
+
+                        const deltaV0 = deltaImp * self.bodies[1].mass;
+                        self.bodies[0].velocity += Vec.splat(deltaV0) * self.normal;
+
+                        const deltaV1 = deltaImp * self.bodies[0].mass;
+                        self.bodies[1].velocity -= Vec.splat(deltaV1) * self.normal;
+                    } else
+                        self.bodies[0] += Vec.splat(deltaVDiff) * self.normal;
+                } else if (self.bodies[1].isMovable())
+                    self.bodies[1] -= Vec.splat(deltaVDiff) * self.normal
+                else
+                    unreachable;
+            }
+
+            pub fn resolve(self: *const Self, deltaTime: T) void {
+                self.resolvePenetration();
+                self.resolveVelocities(deltaTime);
             }
         };
 
