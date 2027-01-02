@@ -86,24 +86,29 @@ fn initSimpleScene(
     const sphereObj = try initBodyObject(engine, "Sphere", .{ 0.85, 0.45, 0.2 }, .{ .sphere = &sphere }, 1.0, &.{ .position = Vec3.load(.{ 0, 5, 10 }) });
     // _ = sphereObj;
 
-    const sphereForcesCmp = try eng.ObjectComponentRef.create(eng.ForcesComponent{}, engine.allocator());
-    try sphereForcesCmp.addToParent(sphereObj);
-    var bodyCmp: [1]*eng.bodies.Body = .{&sphereObj.getComponent(eng.BodyComponent).?.body};
+    const sphereConstraintsCmp = try eng.ObjectComponentRef.create(eng.ConstraintsComponent{}, engine.allocator());
+    try sphereConstraintsCmp.addToParent(sphereObj);
 
-    const springForce = try eng.bodies.ForceRef.create(eng.bodies.SpringForce{
-        .anchor = &cubeObj.getComponent(eng.BodyComponent).?.body,
-        .equilibriumLength = 5,
-        .minLength = 5,
-        .maxLength = 10,
-        .springConstant = 10.0,
+    const springConstraint = try eng.bodies.ConstraintRef.create(eng.bodies.StaticForce{
+        .force = try .create(eng.bodies.SpringForce{
+            .anchor = &cubeObj.getComponent(eng.BodyComponent).?.body,
+            .equilibriumLength = 5,
+            .minLength = 5,
+            .maxLength = 10,
+            .springConstant = 10.0,
+        }, engine.allocator()),
+        .targetBody = &sphereObj.getComponent(eng.BodyComponent).?.body,
     }, engine.allocator());
-    try sphereForcesCmp.forces.addForce(sphereObj, springForce, &bodyCmp);
+    try sphereConstraintsCmp.constraints.addConstraint(sphereObj, springConstraint);
 
-    const dragForce = try eng.bodies.ForceRef.create(eng.bodies.DragForce{
-        .k1 = 0.01,
-        .k2 = 0.01,
+    const dragConstraint = try eng.bodies.ConstraintRef.create(eng.bodies.StaticForce{
+        .force = try .create(eng.bodies.DragForce{
+            .k1 = 0.01,
+            .k2 = 0.01,
+        }, engine.allocator()),
+        .targetBody = &sphereObj.getComponent(eng.BodyComponent).?.body,
     }, engine.allocator());
-    try sphereForcesCmp.forces.addForce(sphereObj, dragForce, &bodyCmp);
+    try sphereConstraintsCmp.constraints.addConstraint(sphereObj, dragConstraint);
 
     var obox: eng.OBox3 = .{ .halfExtent = @splat(0.5), .rotation = .{.quat = Quat.axisAngle(Vec3.cardinal(0, 1), std.math.pi / 3.0)}, };
     const obj = try initBodyObject(engine, "Obox", .{ 0.85, 0.45, 0.2 }, .{ .obox = &obox }, 1.0, &.{});

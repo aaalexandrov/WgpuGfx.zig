@@ -71,6 +71,116 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
         };
 
+        pub const ConstraintRef = union(enum) {
+            staticForce: *StaticForce,
+            cable: *Cable,
+            rod: *Rod,
+
+            pub const Self = @This();
+
+            pub fn init(constraintPtr: anytype) Self {
+                return switch (@TypeOf(constraintPtr)) {
+                    *StaticForce => .{.staticForce = constraintPtr,},
+                    *Cable => .{.cable = constraintPtr,},
+                    *Rod => .{.rod = constraintPtr,},
+                    else => unreachable,
+                };
+            }
+
+            pub fn deinit(self: Self, alloc: std.mem.Allocator) void {
+                switch (self) {
+                    inline else => |constraint| constraint.deinit(alloc),
+                }
+            }
+
+            pub fn create(valInit: anytype, alloc: std.mem.Allocator) !Self {
+                const val = try alloc.create(@TypeOf(valInit));
+                val.* = valInit;
+                return init(val);
+            }
+
+            pub fn destroy(self: Self, alloc: std.mem.Allocator) void {
+                self.deinit(alloc);
+                switch (self) {
+                    inline else => |val| alloc.destroy(val),
+                }
+            }
+
+            pub fn applyConstraint(self: Self, updater: *WorldUpdater) !void {
+                switch (self) {
+                    inline else => |constraint| try constraint.applyConstraint(updater),
+                }
+            }
+        };
+
+        pub const StaticForce = struct {
+            force: ForceRef,
+            targetBody: ?*Body = null,
+
+            pub const Self = @This();
+
+            pub fn init(initForce: anytype, targetBody: ?*Body, alloc: std.mem.Allocator) !Self {
+                return .{
+                    .force = try .create(initForce, alloc),
+                    .targetBody = targetBody,
+                };
+            }
+
+            pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+                self.force.destroy(alloc);
+            }
+
+            pub fn applyConstraint(self: *Self, updater: *WorldUpdater) !void {
+                try updater.addForce(self.force, self.targetBody);
+            }
+        };
+
+        pub const Cable = struct {
+            bodies: [2]*Body,
+            length: T,
+            restitution: T,
+
+            pub const Self = @This();
+
+            pub fn deinit(_: *Self, _: std.mem.Allocator) void {}
+            pub fn applyConstraint(self: *Self, updater: *WorldUpdater) !void {
+                const posDelta = self.bodies[1].transform.position - self.bodies[0].transform.position;
+                const deltaLen = Vec.length(posDelta);
+                if (deltaLen < self.length)
+                    return;
+                try updater.addContact(&.{
+                    .bodies = self.bodies,
+                    .restitution = self.restitution,
+                    .penetration = deltaLen - self.length,
+                    .normal = Vec.normalize(posDelta),
+                });
+            }
+        };
+
+        pub const Rod = struct {
+            bodies: [2]*Body,
+            length: T,
+
+            pub const Self = @This();
+            pub fn deinit(_: *Self, _: std.mem.Allocator) void {}
+            pub fn applyConstraint(self: *Self, updater: *WorldUpdater) !void {
+                const posDelta = self.bodies[1].transform.position - self.bodies[0].transform.position;
+                const deltaLen = Vec.length(posDelta);
+                var contact: BodyContact = undefined;
+                contact.bodies = self.bodies;
+                contact.restitution = 0;
+                if (deltaLen > self.length) {
+                    contact.penetration = deltaLen - self.length;
+                    contact.normal = Vec.normalize(posDelta);
+                } else if (deltaLen < self.length) {
+                    contact.penetration = -(deltaLen - self.length);
+                    contact.normal = -Vec.normalize(posDelta);
+                } else
+                    return;
+                try updater.addContact(&contact);
+            }
+        };
+
         pub const ForceRef = union(enum) {
             constantAcceleration: *ConstantAcceleration,
             spring: *SpringForce,
@@ -173,6 +283,10 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
 
             pub const Self = @This();
 
+            pub fn calculateSeparationVelocity(self: *const Self) T {
+                return Vec.dot(self.bodies[1].velocity - self.bodies[0].velocity, self.normal);
+            }
+
             pub fn resolvePenetration(self: *const Self) void {
                 if (self.penetration <= 0)
                     return;
@@ -192,7 +306,7 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             pub fn resolveVelocities(self: *const Self, deltaTime: T) void {
                 std.debug.assert(std.math.approxEqAbs(T, Vec.length(self.normal), 1.0, 1e-5));
 
-                const deltaV = Vec.dot(self.bodies[1].velocity - self.bodies[0].velocity, self.normal);
+                const deltaV = self.calculateSeparationVelocity();
                 if (deltaV > 0)
                     return; // bodies are separating
 
@@ -213,9 +327,9 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                         const deltaV1 = deltaImp * self.bodies[0].mass;
                         self.bodies[1].velocity -= Vec.splat(deltaV1) * self.normal;
                     } else
-                        self.bodies[0] += Vec.splat(deltaVDiff) * self.normal;
+                        self.bodies[0].velocity += Vec.splat(deltaVDiff) * self.normal;
                 } else if (self.bodies[1].isMovable())
-                    self.bodies[1] -= Vec.splat(deltaVDiff) * self.normal
+                    self.bodies[1].velocity -= Vec.splat(deltaVDiff) * self.normal
                 else
                     unreachable;
             }
@@ -226,42 +340,34 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
             }
         };
 
-        pub const World = struct {
-            tree: Tree,
-            inUpdate: bool = false,
+        pub const WorldUpdater = struct {
+            world: *World,
+            deltaTime: T,
             globalForces: std.AutoArrayHashMapUnmanaged(ForceRef, void) = .empty,
-            forceToBodies: std.AutoArrayHashMapUnmanaged(ForceRef, std.ArrayList(*Body)) = .empty,
             bodyToForces: std.AutoArrayHashMapUnmanaged(*Body, std.ArrayList(ForceRef)) = .empty,
+            contacts: std.ArrayList(BodyContact) = .empty,
 
-            pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
             pub const Self = @This();
-
-            pub fn init(box: *const Box, maxLevels: u6, alloc: std.mem.Allocator) World {
-                return .{
-                    .tree = Tree.init(box, maxLevels, alloc),
-                    .globalForces = .empty,
-                };
-            }
 
             pub fn deinit(self: *Self) void {
                 const alloc = self.allocator();
                 self.globalForces.deinit(alloc);
-                for (self.forceToBodies.values()) |*bodies|
-                    bodies.deinit(alloc);
-                self.forceToBodies.deinit(alloc);
                 for (self.bodyToForces.values()) |*forces|
                     forces.deinit(alloc);
                 self.bodyToForces.deinit(alloc);
-                self.tree.deinit();
+                self.contacts.deinit(alloc);
+            }
+
+            pub fn clear(self: *Self) void {
+                self.globalForces.clearRetainingCapacity();
+                for (self.bodyToForces.values()) |*forces|
+                    forces.clearRetainingCapacity();
+                self.contacts.clearRetainingCapacity();
             }
 
             pub fn addForce(self: *Self, force: ForceRef, targetBody: ?*Body) !void {
                 if (targetBody) |body| {
                     const alloc = self.allocator();
-                    const forceRes = try self.forceToBodies.getOrPutValue(alloc, force, .empty);
-                    std.debug.assert(std.mem.findScalar(*Body, forceRes.value_ptr.items, body) == null);
-                    try forceRes.value_ptr.append(alloc, body);
-
                     const bodyRes = try self.bodyToForces.getOrPutValue(alloc, body, .empty);
                     std.debug.assert(utl.findWithEql(ForceRef, bodyRes.value_ptr.items, force) == null);
                     try bodyRes.value_ptr.append(alloc, force);
@@ -269,36 +375,65 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                     try self.globalForces.put(self.allocator(), force, {});
             }
 
-            pub fn removeForce(self: *Self, force: ForceRef, targetBody: ?*Body) void {
-                if (targetBody) |body| {
-                    std.debug.assert(!self.globalForces.contains(force));
-                    if (self.forceToBodies.getEntry(force)) |bodies| {
-                        const ind = std.mem.findScalar(*Body, bodies.value_ptr.items, body).?;
-                        bodies.swapRemove(ind);
-                    }
+            pub fn addContact(self: *Self, contact: *const BodyContact) !void {
+                try self.contacts.append(self.allocator(), contact.*);
+            }
 
-                    if (self.bodyToForces.getEntry(body)) |forces| {
-                        const ind = utl.findWithEql(ForceRef, forces.value_ptr.items, force).?;
-                        forces.swapRemove(ind);
-                    }
-                } else {
-                    if (!self.globalForces.swapRemove(force)) {
-                        if (self.forceToBodies.getEntry(force)) |bodies| {
-                            for (bodies.value_ptr.items) |body| {
-                                const forces = self.bodyToForces.getEntry(body).?;
-                                const ind = utl.findWithEql(ForceRef, forces.value_ptr.items, force).?;
-                                forces.swapRemove(ind);
-                            }
+            fn resolveContacts(self: *Self, maxIterations: u32) void {
+                for (0 .. maxIterations) |_| {
+                    var fastestSeparation = std.math.inf(T);
+                    var fastestSeparationContact: ?*const BodyContact = null;
+                    for (self.contacts.items) |*contact| {
+                        const separationVelocity = contact.calculateSeparationVelocity();
+                        if (separationVelocity < fastestSeparation and (separationVelocity < 0 or contact.penetration > 0)) {
+                            fastestSeparation = separationVelocity;
+                            fastestSeparationContact = contact;
                         }
                     }
+                    if (fastestSeparationContact) |contact|
+                        contact.resolve(self.deltaTime)
+                    else
+                        break;
                 }
             }
 
-            pub fn getForceTargetBodies(self: *Self, force: ForceRef) []*Bodies {
-                return if (self.forceToBodies.getEntry(force)) |bodies|
-                    bodies.value_ptr.items
-                else
-                    .{};
+            fn updateBody(self: *const Self, body: *Body) void {
+                for (self.globalForces.keys()) |force|
+                    force.apply(body);
+                if (self.bodyToForces.getEntry(body)) |forces| {
+                    for (forces.value_ptr.items) |force|
+                        force.apply(body);
+                }
+                body.update(self.deltaTime);
+                self.world.updateBodyTransform(body) catch unreachable;
+            }
+
+            pub fn allocator(self: *const Self) std.mem.Allocator {
+                return self.world.allocator();
+            }
+        };
+
+        pub const World = struct {
+            tree: Tree,
+            inUpdate: bool = false,
+            constraints: std.AutoArrayHashMapUnmanaged(ConstraintRef, void) = .empty,
+            updater: WorldUpdater,
+
+            pub const Tree = spatial.GeomTree(N, T, *Body, Body.toBox);
+            pub const Self = @This();
+
+            pub fn init(self: *Self, box: *const Box, maxLevels: u6, alloc: std.mem.Allocator) void {
+                self.* = .{
+                    .tree = Tree.init(box, maxLevels, alloc),
+                    .updater = .{ .world = self, .deltaTime = 0, },
+                };
+            }
+
+            pub fn deinit(self: *Self) void {
+                const alloc = self.allocator();
+                self.updater.deinit();
+                self.constraints.deinit(alloc);
+                self.tree.deinit();
             }
 
             pub fn addBody(self: *Self, body: *Body) !void {
@@ -317,27 +452,25 @@ pub fn Bodies(comptime N: u32, comptime T: type) type {
                 body.treeNodeIndex = try self.tree.updateContent(body, body.treeNodeIndex);
             }
 
-            pub fn update(self: *Self, deltaTime: f32) void {
+            pub fn addConstraint(self: *Self, constraint: ConstraintRef) !void {
+                try self.constraints.put(self.allocator(), constraint, {});
+            }
+
+            pub fn removeConstraint(self: *Self, constraint: ConstraintRef) void {
+                _ = self.constraints.swapRemove(constraint);
+            }
+
+            pub fn update(self: *Self, deltaTime: T) !void {
                 std.debug.assert(!self.inUpdate);
                 self.inUpdate = true;
                 defer self.inUpdate = false;
 
-                const BodyUpdater = struct {
-                    world: *Self,
-                    deltaTime: f32,
-                    fn updateBody(upd: *const @This(), body: *Body) void {
-                        for (upd.world.globalForces.keys()) |force|
-                            force.apply(body);
-                        if (upd.world.bodyToForces.getEntry(body)) |forces| {
-                            for (forces.value_ptr.items) |force|
-                                force.apply(body);
-                        }
-                        body.update(upd.deltaTime);
-                        upd.world.updateBodyTransform(body) catch unreachable;
-                    }
-                };
-                const updater: BodyUpdater = .{ .world = self, .deltaTime = deltaTime };
-                self.tree.forAllContent(&updater, BodyUpdater.updateBody);
+                self.updater.deltaTime = deltaTime;
+                for (self.constraints.keys()) |constraint|
+                    try constraint.applyConstraint(&self.updater);
+                self.tree.forAllContent(&self.updater, WorldUpdater.updateBody);
+                self.updater.resolveContacts(@intCast(self.updater.contacts.items.len * 4));
+                self.updater.clear();
             }
 
             pub fn allocator(self: *const Self) std.mem.Allocator {

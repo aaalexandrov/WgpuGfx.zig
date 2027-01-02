@@ -298,7 +298,7 @@ pub const Mesh = struct {
 pub const ObjectComponentRef = union(enum) {
     render: *RenderComponent,
     body: *BodyComponent,
-    forces: *ForcesComponent,
+    constraints: *ConstraintsComponent,
 
     pub const Self = @This();
 
@@ -306,7 +306,7 @@ pub const ObjectComponentRef = union(enum) {
         return switch (@TypeOf(componentPtr)) {
             *RenderComponent => .{ .render = componentPtr },
             *BodyComponent => .{ .body = componentPtr },
-            *ForcesComponent => .{ .forces = componentPtr },
+            *ConstraintsComponent => .{ .constraints = componentPtr },
             else => unreachable,
         };
     }
@@ -467,49 +467,37 @@ pub const BodyComponent = struct {
     }
 };
 
-pub const ForcesComponent = struct {
-    forces: std.ArrayList(bodies.ForceRef) = .empty,
+pub const ConstraintsComponent = struct {
+    constraints: std.ArrayList(bodies.ConstraintRef) = .empty,
 
     pub const Self = @This();
 
     pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
-        for (self.forces.items) |force|
-            force.destroy(alloc);
-        self.forces.deinit(alloc);
+        for (self.constraints.items) |constraint|
+            constraint.destroy(alloc);
+        self.constraints.deinit(alloc);
     }
 
     pub fn addToParent(self: *Self, parent: *Object) !void {
         _ = parent;
-        std.debug.assert(self.forces.items.len == 0);
+        std.debug.assert(self.constraints.items.len == 0);
     }
 
     pub fn removeFromParent(self: *Self, parent: *Object) !void {
-        for (self.forces.items) |force|
-            parent.scene.bodyWorld.removeForce(force, null);
+        for (self.constraints.items) |constraint|
+            parent.scene.bodyWorld.removeConstraint(constraint);
     }
 
-    pub fn addForce(self: *Self, parent: *Object, force: bodies.ForceRef, targetBodies: []*bodies.Body) !void {
-        std.debug.assert(utl.findWithEql(bodies.ForceRef, self.forces.items, force) == null);
-        try self.forces.append(parent.allocator(), force);
-        if (targetBodies.len > 0) {
-            for (targetBodies) |body|
-                try parent.scene.bodyWorld.addForce(force, body);
-        } else
-            try parent.scene.bodyWorld.addForce(force, null);
+    pub fn addConstraint(self: *Self, parent: *Object, constraint: bodies.ConstraintRef) !void {
+        std.debug.assert(utl.findWithEql(bodies.ConstraintRef, self.constraints.items, constraint) == null);
+        try self.constraints.append(parent.allocator(), constraint);
+        try parent.scene.bodyWorld.addConstraint(constraint);
     }
 
-    pub fn removeForce(self: *Self, parent: *Object, force: bodies.ForceRef, targetBodies: []*bodies.Body) void {
-        var hasApplications = false;
-        if (targetBodies.len > 0) {
-            for (targetBodies) |body|
-                parent.scene.bodyWorld.removeForce(force, body);
-            hasApplications = parent.scene.bodyWorld.getForceTargetBodies(force).len > 0;
-        } else
-            parent.scene.bodyWorld.removeForce(force, null);
-        if (!hasApplications) {
-            const pos = utl.findWithEql(bodies.ForceRef, self.forces.items, force).?;
-            self.forces.orderedRemove(pos);
-        }
+    pub fn removeConstraint(self: *Self, parent: *Object, constraint: bodies.ConstraintRef) void {
+        parent.scene.bodyWorld.removeConstraint(constraint);
+        const index = utl.findWithEql(bodies.ConstraintRef, self.constraints.items, constraint).?;
+        self.constraints.swapRemove(index);
     }
 
     pub fn updateTransform(_: *Self, _: *Object) void {}
@@ -581,6 +569,7 @@ pub const Scene = struct {
     camera: Camera,
     bodyWorld: bodies.World,
     gravity: bodies.ConstantAcceleration,
+    gravityConstraint: bodies.StaticForce,
 
     const Self = @This();
     const SpatialTree = spatial.GeomTree(3, f32, *Object, Object.getBox);
@@ -595,12 +584,16 @@ pub const Scene = struct {
                 .ambientColor = .{ 0.15, 0.15, 0.15 },
             }),
             .camera = try Camera.init(engine, "Camera", &.{}, &Mat4.diag(1)),
-            .bodyWorld = bodies.World.init(box, maxLevels, alloc),
+            .bodyWorld = undefined,
             .gravity = .{
                 .acceleration = Vec3.load(.{ 0, 0, -10 }),
             },
+            .gravityConstraint = .{
+                .force = .{ .constantAcceleration = &self.gravity },
+            },
         };
-        try self.bodyWorld.addForce(.{ .constantAcceleration = &self.gravity }, null);
+        bodies.World.init(&self.bodyWorld, box, maxLevels, alloc);
+        try self.bodyWorld.addConstraint(.init(&self.gravityConstraint));
     }
 
     fn destroyObj(self: *Self, obj: *Object) void {
@@ -619,7 +612,7 @@ pub const Scene = struct {
     }
 
     pub fn update(self: *Self, deltaTime: f32) !void {
-        self.bodyWorld.update(deltaTime);
+        try self.bodyWorld.update(deltaTime);
 
         self.camera.update(deltaTime);
         self.light.update(deltaTime);
